@@ -1,0 +1,1397 @@
+#include "ui.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "assets.h"
+#include "dice_assets.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h" // EXT_RAM_BSS_ATTR: big tables that are read now and then live in PSRAM, so Wi-Fi fits in internal memory
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
+
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define LEN(a) ((int)(sizeof(a) / sizeof *(a)))
+#define PI2 6.2831853f
+static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
+static float mix(float a, float b, float t) { return a + (b - a) * t; }
+static float ramp(float t, float a, float b) { return clampf((t - a) / (b - a), 0, 1); }
+static int rnd(float v) { return (int)floorf(v + .5f); }
+
+#define WHITE 0xFFFFFF
+#define INK 0x0C1016
+#define SMOKE 0x6B0A0D14u // tint strength, then colour
+#define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
+enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_DICE = FIRST_TEXT + MAX_TEXT };
+#define TEXT_BYTES (320 * 1024)
+
+env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "" };
+EXT_RAM_BSS_ATTR net_t net;
+town_t place;
+bool ui_fahrenheit;
+void (*ui_set_clock)(void);
+void (*ui_net)(int cmd, const char *a, const char *b);
+static void ask(int cmd, const char *a, const char *b) { if (ui_net) ui_net(cmd, a, b); }
+
+/* ---------- assets ---------- */
+typedef struct { uint8_t c, w, y0, h; uint32_t adv, bits[2]; } glyph_t;  // adv in 1/256 px; one bitmap at a whole and one at a half pixel
+typedef struct { uint8_t a, b; int16_t k; } kern_t;                      // k in 1/32 px
+typedef struct { const glyph_t *g; const kern_t *k; int n, nk, h; const uint8_t *from; } font_t;
+static const uint8_t *flash;
+EXT_RAM_BSS_ATTR static asset_t A[FIRST_DICE + DICE_IMGS];
+static font_t font[ALL_FONTS];
+static uint8_t digit_oy[DIGITS];
+EXT_RAM_BSS_ATTR static struct { char s[44]; int font; } text_of[MAX_TEXT];
+static uint8_t *text_mem;
+static int ntext, text_used;
+static uint16_t text_serial;
+static scene_t scene;
+static uint16_t *wall_px, *blur_px;
+scene_t *ui_scene(void) { return &scene; }
+static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static const uint16_t *wallpaper(int i, int blurred) { return (const uint16_t *)(flash + u32(flash + 16 + (i * 2 + blurred) * 4)); }
+
+static int kern(const font_t *f, int a, int b)
+{
+    int key = a << 8 | b, lo = 0, hi = f->nk - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2, k = f->k[m].a << 8 | f->k[m].b;
+        if (k == key) return f->k[m].k * 8;
+        if (k < key) lo = m + 1; else hi = m - 1;
+    }
+    return 0;
+}
+static const glyph_t *glyph(const font_t *f, int c)
+{
+    if (f->n == 97) return &f->g[c == 1 ? 95 : c == 2 ? 96 : c >= 32 && c < 127 ? c - 32 : 0];
+    for (int i = 0; i < f->n; i++) if (f->g[i].c == c) return &f->g[i];
+    return &f->g[0];
+}
+// A whole string as one picture, made the first time it is needed. \1 is a degree sign, \2 an apostrophe.
+static int text_asset(const char *s, int fi)
+{
+    for (int i = 0; i < ntext; i++) if (text_of[i].font == fi && !strcmp(text_of[i].s, s)) return FIRST_TEXT + i;
+    const font_t *f = &font[fi];
+    int width = 0;
+    for (const char *c = s; *c; c++) width += glyph(f, *c)->adv + (c[1] ? kern(f, *c, c[1]) : 0);
+    int w = ((width + 255) >> 8) + 4, h = f->h;
+    if (ntext == MAX_TEXT || text_used + w * h > TEXT_BYTES || strlen(s) >= sizeof text_of[0].s) return -1;
+    uint8_t *px = text_mem + text_used;
+    memset(px, 0, w * h);
+    int pen = 2 * 256;
+    for (const char *c = s; *c; c++) {
+        const glyph_t *g = glyph(f, *c);
+        int at = (pen + 64) >> 7, x0 = (at >> 1) - 3; // half pixels
+        const uint8_t *src = f->from + g->bits[at & 1];
+        for (int y = 0; y < g->h; y++) for (int x = 0; x < g->w; x++) {
+            int X = x0 + x, v = src[y * g->w + x];
+            if (!v || X < 0 || X >= w) continue;
+            uint8_t *d = &px[(g->y0 + y) * w + X];
+            v += *d;
+            *d = v > 255 ? 255 : v;
+        }
+        pen += g->adv + (c[1] ? kern(f, *c, c[1]) : 0);
+    }
+    strcpy(text_of[ntext].s, s);
+    text_of[ntext].font = fi;
+    A[FIRST_TEXT + ntext] = (asset_t){ w, h, 0, px, 0, 0 };
+    text_used += (w * h + 3) & ~3;
+    return FIRST_TEXT + ntext++;
+}
+
+/* ---------- springs and state ---------- */
+typedef struct { float x, v, t, k, c; bool held; } spring_t;
+#define SPRING(x, k, c) { x, 0, x, k, c, false }
+static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, press[APPS], tog[3], lamp[4]; } S;
+static struct {
+    int app, wall;
+    float bri, vol, song, timer_left, song_dt;
+    double timer_end, now;
+    bool play, timer_on, rec;
+    int page, list_from; // page within an app; first network shown
+    char joining[33];
+    uint8_t on, lamps; // bits: wi-fi, bluetooth, sounds
+} st = { .app = -1, .bri = .8f, .vol = .55f, .song = 74, .timer_left = 272, .play = true, .on = 5, .lamps = 5 };
+static struct { bool on; int wall; float x, y, r; } spread_;
+enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_LOOKS, P_OWN, P_COUNT }; // the last three are the dice's
+#define DICE 9 // the app's number
+static dice_set_t dice = { 0, 6, 2, 0, 0, 0 };
+static struct { int peek, size, x, y; float turn, motion; bool shown, full, lent, rolling; double rest; } dc;
+enum { SH_OFF, SH_ONCE, SH_LOCK };
+static struct { char text[65]; int n, shift, symbols, key; bool town, repeated; double since; } kb = { .key = -1 };
+static bool redraw_all;
+
+static void springs_init(void)
+{
+    S.sheet = (spring_t)SPRING(0, 230, 23); S.ctl = (spring_t)SPRING(0, 250, 24); S.card = (spring_t)SPRING(1, 300, 29);
+    S.app = (spring_t)SPRING(0, 210, 25); S.lens = (spring_t)SPRING(0, 420, 24);
+    S.bubx = S.buby = (spring_t)SPRING(0, 90, 9);
+    for (int i = 0; i < APPS; i++) S.press[i] = (spring_t)SPRING(1, 520, 20);
+    for (int i = 0; i < 3; i++) S.tog[i] = (spring_t)SPRING(st.on >> i & 1, 300, 24);
+    for (int i = 0; i < 4; i++) S.lamp[i] = (spring_t)SPRING(st.lamps >> i & 1, 300, 24);
+}
+static bool step(float dt)
+{
+    spring_t *all = (spring_t *)&S;
+    int n = (int)ceilf(dt / .004f);
+    bool moving = false;
+    if (n < 1) n = 1;
+    float h = dt / n;
+    for (int i = 0; i < (int)(sizeof S / sizeof *all); i++) {
+        spring_t *s = &all[i];
+        if (s->held) { moving = true; continue; }
+        if (s->x == s->t && s->v == 0) continue;
+        for (int k = 0; k < n; k++) { s->v += (-s->k * (s->x - s->t) - s->c * s->v) * h; s->x += s->v * h; }
+        if (fabsf(s->x - s->t) < .0006f && fabsf(s->v) < .006f) { s->x = s->t; s->v = 0; } else moving = true;
+    }
+    return moving;
+}
+
+/* ---------- display list ---------- */
+enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + 10, CTL = IL0 + 10, BR, VO = BR + 3, SB = VO + 3,
+       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, STEPS, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + 140 };
+_Static_assert(V0_END < 256, "ids are bytes");
+#define MAX_ITEMS 200
+typedef struct { op_t op; uint8_t id; } item_t;
+EXT_RAM_BSS_ATTR static item_t list[2][MAX_ITEMS];
+static int count[2], cur;
+static struct { float a, x, y, cx0, cy0, cx1, cy1; } G; // group: opacity, offset, clip
+static float light_x, light_y, was_lx, was_ly;
+
+static op_t *push(int id, int type, float x0, float y0, float x1, float y1)
+{
+    static op_t none;
+    int a = MAX(MAX(0, (int)floorf(x0)), (int)ceilf(G.cx0)), b = MAX(MAX(0, (int)floorf(y0)), (int)ceilf(G.cy0));
+    int c = MIN(MIN(SCR_W, (int)ceilf(x1)), (int)floorf(G.cx1)), d = MIN(MIN(SCR_H, (int)ceilf(y1)), (int)floorf(G.cy1));
+    if (c <= a || d <= b || count[cur] == MAX_ITEMS) return &none;
+    item_t *it = &list[cur][count[cur]++];
+    memset(it, 0, sizeof *it);
+    it->id = id;
+    it->op.type = type;
+    it->op.b = (rect_t){ a, b, c, d };
+    return &it->op;
+}
+static uint8_t opacity(float a) { return (uint8_t)rnd(roundf(a * G.a * 50) * 5.1f); }
+static void colour(op_t *o, uint32_t c, uint8_t a) { o->r = c >> 16; o->g = c >> 8; o->bl = c; o->alpha = a; }
+
+static void glass(int id, float fx, float fy, float fw, float fh, float r, uint32_t tint)
+{
+    int w = rnd(fx + fw), h = rnd(fy + fh), x = rnd(fx), y = rnd(fy);
+    w -= x; h -= y;
+    if (w < 4 || h < 4) return;
+    op_t *o = push(id, OP_GLASS, x - 1, y - 1, x + w + 1, y + h + 1);
+    colour(o, tint, tint >> 24);
+    o->p[0] = x * 2; o->p[1] = y * 2; o->p[2] = w * 2; o->p[3] = h * 2; o->p[4] = rnd(r) * 2;
+}
+static void rr(int id, float x, float y, float w, float h, float r, uint32_t c, float al)
+{
+    int X = rnd((x + G.x) * 2), Y = rnd((y + G.y) * 2), W = rnd(w * 2), H = rnd(h * 2);
+    uint8_t a = opacity(al);
+    if (!a || W <= 0) return;
+    op_t *o = push(id, OP_RR, X * .5f - 1, Y * .5f - 1, (X + W) * .5f + 1, (Y + H) * .5f + 1);
+    colour(o, c, a);
+    o->p[0] = X; o->p[1] = Y; o->p[2] = W; o->p[3] = H; o->p[4] = rnd(r * 2);
+}
+static void arc(int id, float cx, float cy, float R, float th, float f, uint32_t c, float al)
+{
+    uint8_t a = opacity(al);
+    if (!a) return;
+    int X = rnd((cx + G.x) * 2), Y = rnd((cy + G.y) * 2);
+    float e = R + th + 1;
+    op_t *o = push(id, OP_ARC, X * .5f - e, Y * .5f - e, X * .5f + e, Y * .5f + e);
+    colour(o, c, a);
+    o->p[0] = X; o->p[1] = Y; o->p[2] = rnd(R * 2); o->p[3] = rnd(th * 2); o->p[4] = f >= 1 ? 32767 : rnd(MAX(f, 0) * 32766);
+}
+static void text(int id, const char *s, float x, float y, int fi, uint32_t c, float al, int align) // align 0 left, 1 middle, 2 right
+{
+    uint8_t a = opacity(al);
+    int t = a ? text_asset(s, fi) : -1;
+    if (t < 0) return;
+    int X = rnd(x + G.x - A[t].w * align * .5f), Y = rnd(y + G.y - A[t].h * .5f);
+    op_t *o = push(id, OP_MASK, X, Y, X + A[t].w, Y + A[t].h);
+    colour(o, c, a);
+    o->asset = t; o->serial = text_serial;
+    o->p[0] = X * 2; o->p[1] = Y * 2;
+}
+static void image(int id, int img, float cx, float cy, float al)
+{
+    uint8_t a = opacity(al);
+    if (!a) return;
+    int X = rnd(cx + G.x) - A[img].w / 2, Y = rnd(cy + G.y) - A[img].h / 2;
+    op_t *o = push(id, OP_BLIT, X, Y, X + A[img].w, Y + A[img].h);
+    o->alpha = a; o->asset = img;
+    o->p[0] = X * 2; o->p[1] = Y * 2;
+}
+static void mask(int id, int img, float cx, float cy, uint32_t c, float al)
+{
+    uint8_t a = opacity(al);
+    if (!a) return;
+    int X = rnd(cx + G.x) - A[img].w / 2, Y = rnd(cy + G.y) - A[img].h / 2;
+    op_t *o = push(id, OP_MASK, X, Y, X + A[img].w, Y + A[img].h);
+    colour(o, c, a);
+    o->asset = img;
+    o->p[0] = X * 2; o->p[1] = Y * 2;
+}
+static void app_icon(int id, int app, float cx, float cy, float w, float al)
+{
+    int size = MAX(0, MIN(19, rnd(w / 2) - 20));
+    image(id, app * 20 + size, cx, cy, al);
+}
+static void digit(int id, int d, float x, float y)
+{
+    uint8_t a = opacity(1);
+    if (!a) return;
+    const asset_t *m = &A[FIRST_DIGIT + d];
+    int X = rnd(x + G.x), Y = rnd(y + G.y) + digit_oy[d];
+    op_t *o = push(id, OP_GLYPH, X, Y, X + m->w, Y + m->h);
+    o->alpha = a; o->asset = FIRST_DIGIT + d;
+    o->p[0] = X * 2; o->p[1] = Y * 2;
+}
+
+/* ---------- things to touch ---------- */
+enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_TIMER, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
+       H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_TRAY, H_DICE };
+typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
+EXT_RAM_BSS_ATTR static hit_t hits_[48];
+static int nhits;
+static void hit(float x, float y, float w, float h, int kind, int i)
+{
+    if (nhits < LEN(hits_)) hits_[nhits++] = (hit_t){ x + G.x, y + G.y, w, h, kind, i, G.x };
+}
+static bool quiet(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_TRAY; } // no lens over these
+static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK; }
+
+/* ---------- screens ---------- */
+static const float CX[3] = { 76, 184, 292 };
+static const char *const DAY[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+static const char *const MON[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+static const struct { float f; uint32_t c; } RING[3] = { { .82f, RGB(255, 84, 112) }, { .64f, RGB(79, 224, 168) }, { .91f, RGB(77, 184, 255) } };
+static int weekday(int y, int m, int d) { static const int8_t t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }; y -= m < 3; return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7; }
+static int days_in(int y, int m) { return m == 2 ? 28 + ((y % 4 == 0 && y % 100) || y % 400 == 0) : 30 + ((m + (m > 7)) & 1); }
+static float time_left(void) { return st.timer_on ? MAX(0, (float)((st.timer_end - st.now) / 1000)) : st.timer_left; }
+static const uint8_t SLOT[APPS] = { 3, 1, 2, 4, 5, 6, 7, 8, 9, 0 }; // place of each app in the sheet; the first three are on the home screen
+static float icon_y(int i, float p) { return mix(388, 56, p) + SLOT[i] / 3 * mix(138, 104, p); }
+static float icon_size(float p) { return mix(74, 64, clampf(p, 0, 1)); }
+
+/* ---------- weather ---------- */
+static int degrees(float c) { return rnd(ui_fahrenheit ? c * 1.8f + 32 : c); }
+static const char *sky_name(int c)
+{
+    static const struct { uint8_t to; const char *name; } N[] = { { 0, "Clear" }, { 1, "Mostly clear" }, { 2, "Partly cloudy" }, { 3, "Cloudy" }, { 48, "Fog" }, { 55, "Drizzle" },
+        { 57, "Freezing drizzle" }, { 61, "Light rain" }, { 63, "Rain" }, { 65, "Heavy rain" }, { 67, "Freezing rain" }, { 71, "Light snow" }, { 73, "Snow" }, { 75, "Heavy snow" },
+        { 77, "Snow grains" }, { 82, "Showers" }, { 86, "Snow showers" }, { 95, "Thunderstorm" } };
+    for (int i = 0; i < LEN(N); i++) if (c <= N[i].to) return N[i].name;
+    return "Storm with hail";
+}
+static void sky(int id, int code, bool day, float x, float y, int big) // up to three one-colour layers
+{
+    const uint32_t amber = RGB(255, 200, 90), pale = RGB(226, 232, 255), wet = RGB(120, 200, 255);
+    if (code <= 1) { mask(id, (day ? IMG_SKY_SUN : IMG_SKY_MOON) + big, x, y, day ? amber : pale, 1); return; }
+    if (code <= 2) mask(id, (day ? IMG_SKY_SUNB : IMG_SKY_MOONB) + big, x, y, day ? amber : pale, 1);
+    if (code == 45 || code == 48) { mask(id + 1, IMG_SKY_FOG + big, x, y, WHITE, 1); return; }
+    int fall = code <= 3 ? 0 : (code >= 71 && code <= 77) || code == 85 || code == 86 ? IMG_SKY_SNOW : code >= 95 ? IMG_SKY_BOLT : IMG_SKY_RAIN;
+    mask(id + 1, IMG_SKY_CLOUD + big, x, y - (fall ? 6 + big * 2 : 0), WHITE, 1);
+    if (fall) mask(id + 2, fall + big, x, y, fall == IMG_SKY_BOLT ? amber : fall == IMG_SKY_SNOW ? WHITE : wet, 1);
+}
+static const char *wind_name(float kmh) { return kmh < 6 ? "Calm" : kmh < 20 ? "Light wind" : kmh < 39 ? "Breezy" : kmh < 62 ? "Windy" : "Stormy"; }
+static const char *no_weather(void) // why there is none yet
+{
+    if (!place.name[0]) return "Choose a town";
+    if (net.state == NET_OFF) return "Wi-Fi is off";
+    if (net.state == NET_IDLE) return "Needs Wi-Fi";
+    if (net.state == NET_JOINING) return "Joining Wi-Fi";
+    if (net.state != NET_ON) return "No Wi-Fi";
+    return net.weather_failed ? "No answer yet" : "Updating";
+}
+
+static void card(int i)
+{
+    int c = C0 + i * 6;
+    switch (i) {
+    case 0:
+        text(c, "Design review", 24, 34, F26_6, WHITE, 1, 0);
+        text(c + 1, "14:30 to 15:15, Studio 2", 24, 66, F21_5, WHITE, .78f, 0);
+        text(c + 2, "Tomorrow", 24, 94, F21_6, RGB(255, 196, 140), 1, 0);
+        break;
+    case 1:
+        if (!net.has_weather || !place.name[0]) {
+            sky(SKY, 2, true, 58, 57, 0);
+            text(c, "Weather", 104, 40, F25_6, WHITE, 1, 0);
+            text(c + 1, no_weather(), 104, 72, F21_5, WHITE, .78f, 0);
+            break;
+        }
+        char t[8];
+        const weather_t *w = &net.weather;
+        sky(SKY, w->code, w->day, 58, 57, 0);
+        snprintf(t, sizeof t, "%d\1", degrees(w->temp)); text(c, t, 104, 46, F50_6, WHITE, 1, 0);
+        text(c + 1, w->code >= 45 ? sky_name(w->code) : wind_name(w->wind), 104, 86, F21_5, WHITE, .8f, 0);
+        snprintf(t, sizeof t, "H %d", degrees(w->high)); text(c + 2, t, 312, 42, F21_6, WHITE, 1, 2);
+        snprintf(t, sizeof t, "L %d", degrees(w->low)); text(c + 3, t, 312, 72, F21_5, WHITE, .7f, 2);
+        break;
+    case 2:
+        image(c, IMG_ART_80, 60, 57, 1);
+        text(c + 1, "Night Ferry", 114, 36, F25_6, WHITE, 1, 0);
+        text(c + 2, "Ona Vale", 114, 64, F21_5, WHITE, .75f, 0);
+        rr(c + 3, 116, 86, 196, 6, 3, WHITE, .25f);
+        rr(c + 4, 116, 86, 196 * st.song / 212, 6, 3, WHITE, .95f);
+        break;
+    default:
+        for (int k = 0; k < 3; k++) {
+            arc(c + k * 2, 60, 57, 36 - k * 12, 4.5f, 1, RING[k].c, .22f);
+            arc(c + k * 2 + 1, 60, 57, 36 - k * 12, 4.5f, RING[k].f, RING[k].c, 1);
+        }
+    }
+}
+static void slider(int id, int img, float y, float v, int kind)
+{
+    rr(id, 28, y, 300, 62, 31, WHITE, .14f);
+    rr(id + 1, 28, y, 62 + 238 * v, 62, 31, WHITE, .92f);
+    image(id + 2, img, 59, y + 31, 1);
+    hit(28, y - 4, 300, 70, kind, 0);
+}
+static void controls(float p)
+{
+    static const char *const N[3] = { "Wi-Fi", "Bluetooth", "Sounds" };
+    float y = mix(-326, 8, p);
+    glass(CTL, 8, y, 352, 320, 54, SMOKE);
+    hit(8, y, 352, 320, H_NONE, 0);
+    G.x = 6; G.y = rnd(y);
+    for (int i = 0; i < 3; i++) {
+        float x = 78 + i * 100, t = clampf(S.tog[i].x, 0, 1.1f), u = clampf(t, 0, 1), r = 36 + 3 * sinf(PI2 / 2 * u);
+        rr(TB0 + i, x - r, 62 - r, r * 2, r * 2, r, WHITE, .14f + .78f * u);
+        image(TI0 + i, IMG_WIFI_W + i * 2 + (t > .5f), x, 62, 1);
+        text(TL0 + i, N[i], x, 118, F20_6, WHITE, .9f, 1);
+        hit(x - 48, 14, 96, 116, H_TOGGLE, i);
+    }
+    slider(BR, IMG_SUN, 142, st.bri, H_BRIGHT);
+    slider(VO, IMG_VOL, 214, st.vol, H_VOLUME);
+    char s[40];
+    if (env.battery < 0) snprintf(s, sizeof s, "No battery connected");
+    else snprintf(s, sizeof s, env.charging ? "%d%% battery, charging" : "%d%% battery", env.battery);
+    text(BAT, s, 178, 296, F20_6, WHITE, .8f, 1);
+    G.x = G.y = 0;
+}
+
+static void home(void)
+{
+    float p = clampf(S.sheet.x, 0, 1.2f);
+    int T[5] = { env.hour / 10, env.hour % 10, 10, env.min / 10, env.min % 10 }, w = 0;
+    char s[44];
+    for (int i = 0; i < 5; i++) w += A[FIRST_DIGIT + T[i]].w - 7;
+    float x = (SCR_W - w - 7) / 2.f;
+    G.a = 1 - ramp(p, .05f, .32f); // gone before the icons fade in, which keeps the busiest frames light
+    for (int i = 0; i < 5; i++) { digit(DG0 + i, T[i], x, 8); x += A[FIRST_DIGIT + T[i]].w - 7; }
+    snprintf(s, sizeof s, "%s, %d %s", DAY[weekday(env.year, env.month, env.day)], env.day, MON[env.month - 1]);
+    text(DATE, s, SCR_W / 2, 182, F23_6, WHITE, .92f, 1);
+    G.a = 1 - ramp(p, .2f, .6f);
+    if (G.a > 0) for (int i = 0; i < 4; i++) {
+        float o = (i - S.card.x) * 352, X = 16 + o;
+        if (fabsf(o) >= 360) continue;
+        glass(CARD0 + i, X, 204, 336, 114, 38, SMOKE);
+        G.x = rnd(X); G.y = 204;
+        card(i);
+        if (i == 1) hit(0, 0, 336, 114, H_APP, 1);
+        if (i == 3) {
+            text(STEPS, "6,540 steps", 116, 40, F25_6, WHITE, 1, 0);
+            text(STEPS + 1, "82% of today\2s goal", 116, 72, F21_5, WHITE, .78f, 0);
+        }
+        G.x = G.y = 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        float n = 1 - clampf(fabsf(i - S.card.x), 0, 1);
+        rr(DOT0 + i, SCR_W / 2 - 34 + i * 18 - n * 5, 325, 8 + n * 10, 7, 3.5f, WHITE, .35f + .6f * n);
+    }
+    G.a = 1;
+    float sx = mix(14, 8, p), sy = mix(338, 8, p), sw = mix(340, 352, p), sh = mix(100, 432, p);
+    glass(SHEET, sx, sy, sw, sh, 50, SMOKE);
+    hit(sx, sy, sw, sh, H_NONE, 0);
+    G.cx0 = sx + 6; G.cy0 = sy + 4; G.cx1 = sx + sw - 6; G.cy1 = sy + sh - 4;
+    for (int i = 0; i < APPS; i++) {
+        int row = SLOT[i] / 3;
+        float al = row ? ramp(p, .25f + row * .1f, .6f + row * .12f) : 1;
+        if (al <= 0) continue;
+        float ix = CX[SLOT[i] % 3], iy = icon_y(i, p) + (1 - al) * 26;
+        if (!(st.app == i && S.app.x > .02f)) app_icon(IC0 + i, i, ix, iy, icon_size(p) * S.press[i].x * (row ? mix(.8f, 1, al) : 1), al);
+        text(IL0 + i, APP[i].name, ix, iy + mix(56, 46, p), F20_6, WHITE, ramp(p, .55f, .95f) * al, 1);
+        hit(ix - 54, iy - (p > .5f ? 38 : 46), 108, p > .5f ? 100 : 92, H_APP, i);
+    }
+    G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
+    if (S.ctl.x > 0) controls(clampf(S.ctl.x, 0, 1.15f));
+}
+
+static void view_music(void)
+{
+    image(V0, IMG_ART_144, SCR_W / 2, 150, 1);
+    text(V0 + 1, "Night Ferry", SCR_W / 2, 246, F30_7, WHITE, 1, 1);
+    text(V0 + 2, "Ona Vale", SCR_W / 2, 280, F22_5, WHITE, .75f, 1);
+    rr(V0 + 3, 44, 308, 280, 8, 4, WHITE, .22f);
+    rr(V0 + 4, 44, 308, 280 * st.song / 212, 8, 4, WHITE, 1);
+    hit(30, 292, 308, 40, H_SEEK, 0);
+    image(V0 + 5, IMG_PREV, 92, 370, 1);
+    rr(V0 + 6, 148, 334, 72, 72, 36, WHITE, .95f);
+    image(V0 + 7, st.play ? IMG_PAUSE : IMG_PLAY, 184, 370, 1);
+    image(V0 + 8, IMG_NEXT, 276, 370, 1);
+    hit(140, 326, 88, 88, H_PLAY, 0);
+    hit(50, 330, 84, 80, H_RESTART, 0);
+    hit(234, 330, 84, 80, H_RESTART, 0);
+}
+static void pill(int id, const char *s, float x, float y, float w, float h, bool strong, int kind, int i)
+{
+    rr(id, x, y, w, h, h / 2, WHITE, strong ? .92f : .16f);
+    text(id + 1, s, x + w / 2, y + h / 2, F21_6, strong ? INK : WHITE, 1, 1);
+    hit(x - 5, y - 6, w + 10, h + 12, kind, i);
+}
+static void view_weather(void)
+{
+    char s[48];
+    const weather_t *w = &net.weather;
+    if (!net.has_weather || !place.name[0]) {
+        bool lost = net.state != NET_ON && net.state != NET_JOINING;
+        sky(SKY + 3, 2, true, SCR_W / 2, 140, 1);
+        text(V0, place.name[0] ? place.name : "Real weather", SCR_W / 2, 212, F26_6, WHITE, 1, 1);
+        text(V0 + 1, lost ? "This needs a Wi-Fi network." : place.name[0] ? no_weather() : "For which town?", SCR_W / 2, 248, F21_5, WHITE, .8f, 1);
+        if (lost) pill(V0 + 2, "Set up Wi-Fi", 94, 290, 180, 50, true, H_WIFI, 0);
+        else pill(V0 + 2, place.name[0] ? "Change town" : "Choose a town", 94, 290, 180, 50, !place.name[0], H_PLACE, 0);
+        return;
+    }
+    snprintf(s, sizeof s, "%d\1", degrees(w->temp));
+    text(V0, s, 34, 128, F104_6, WHITE, 1, 0);
+    hit(24, 76, 190, 104, H_UNIT, 0);
+    sky(SKY + 3, w->code, w->day, 290, 118, 1);
+    snprintf(s, sizeof s, "H %d  L %d", degrees(w->high), degrees(w->low));
+    text(V0 + 1, s, 290, 184, F21_5, WHITE, .85f, 1);
+    text(V0 + 2, sky_name(w->code), 36, 194, F23_6, WHITE, 1, 0);
+    if (net.age_min >= 60 || net.weather_failed) snprintf(s, sizeof s, "%.18s, at %02d:%02d", place.name, net.weather_hour % 100, net.weather_min % 100);
+    else snprintf(s, sizeof s, "%s, \1%c", place.name, ui_fahrenheit ? 'F' : 'C');
+    text(V0 + 3, s, 36, 223, F21_5, WHITE, .75f, 0);
+    hit(24, 184, 220, 56, H_PLACE, 0);
+    int lo = 9999, hi = -9999, peak = 0;
+    for (int i = 0; i < w->hours; i++) { if (w->tenths[i] > hi) { hi = w->tenths[i]; peak = i; } lo = MIN(lo, w->tenths[i]); }
+    for (int i = 0; i < w->hours; i++) {
+        float x = 48 + i * 54, l = 26 + 58.f * (w->tenths[i] - lo) / MAX(hi - lo, 30);
+        rr(V0 + 4 + i, x - 9, 366 - l, 18, l, 9, i == peak ? RGB(255, 196, 120) : RGB(120, 200, 255), .95f);
+        snprintf(s, sizeof s, "%d\1", degrees(w->tenths[i] / 10.f));
+        text(V0 + 10 + i, s, x + 2, 348 - l, F20_6, WHITE, 1, 1);
+        snprintf(s, sizeof s, "%02d", w->hour[i] % 100);
+        text(V0 + 16 + i, s, x, 388, F20_5, WHITE, .7f, 1);
+    }
+}
+static void view_timer(void)
+{
+    float l = time_left();
+    int n = (int)ceilf(l);
+    char s[24];
+    arc(V0, SCR_W / 2, 216, 112, 8, 1, WHITE, .14f);
+    arc(V0 + 1, SCR_W / 2, 216, 112, 8, l / 300, RGB(255, 177, 74), 1);
+    snprintf(s, sizeof s, "%d:%02d", n / 60, n % 60);
+    text(V0 + 2, s, SCR_W / 2, 212, F68_6, WHITE, 1, 1);
+    text(V0 + 3, st.timer_on ? "Tap to pause" : l > 0 ? "Tap to start" : "Done, tap to reset", SCR_W / 2, 372, F22_6, WHITE, .85f, 1);
+    hit(40, 90, 288, 310, H_TIMER, 0);
+}
+static void view_activity(void)
+{
+    static const char *const N[3] = { "Move", "Stand", "Steps" }, *const V[3] = { "412", "7 h", "6,540" };
+    float q = 1 - ramp(S.app.x, .55f, 1), e = 1 - q * q * q;
+    for (int i = 0; i < 3; i++) {
+        arc(V0 + i * 2, SCR_W / 2, 182, 98 - i * 27, 11, 1, RING[i].c, .2f);
+        arc(V0 + i * 2 + 1, SCR_W / 2, 182, 98 - i * 27, 11, RING[i].f * e, RING[i].c, 1);
+    }
+    for (int i = 0; i < 3; i++) {
+        text(V0 + 6 + i, V[i], CX[i], 330, F28_7, RING[i].c, 1, 1);
+        text(V0 + 9 + i, N[i], CX[i], 362, F21_5, WHITE, .78f, 1);
+    }
+}
+static void view_lights(void)
+{
+    static const char *const N[4] = { "Desk", "Shelf", "Hall", "Porch" };
+    for (int i = 0; i < 4; i++) {
+        float x = 24 + (i % 2) * 164, y = 84 + (i >> 1) * 156, t = clampf(S.lamp[i].x, 0, 1);
+        uint32_t ink = t > .5f ? INK : WHITE;
+        rr(V0 + i, x, y, 156, 146, 36, RGB(255, rnd(mix(255, 214, t)), rnd(mix(255, 110, t))), mix(.12f, .95f, t));
+        image(V0 + 4 + i, t > .5f ? IMG_LAMP_K : IMG_LAMP_W, x + 42, y + 44, 1);
+        text(V0 + 8 + i, N[i], x + 22, y + 94, F24_6, ink, 1, 0);
+        text(V0 + 12 + i, t > .5f ? "On" : "Off", x + 22, y + 121, F20_5, ink, .75f, 0);
+        hit(x, y, 156, 146, H_LAMP, i);
+    }
+}
+static void view_voice(void)
+{
+    for (int i = 0; i < 17; i++) {
+        float h = 14;
+        if (st.rec) h = 18 + fabsf(sinf((float)fmod(env.wall_s * 5.1 + i * .9, 6.283185307179586)) * sinf((float)fmod(env.wall_s * 2.3 + i * .37, 6.283185307179586))) * 120;
+        rr(V0 + i, 40 + i * 17, 190 - h / 2, 10, h, 5, i % 4 == 1 ? RGB(255, 139, 107) : WHITE, .95f);
+    }
+    rr(V0 + 17, 142, 304, 84, 84, 42, RGB(232, 66, 50), 1);
+    if (st.rec) rr(V0 + 18, 169, 331, 30, 30, 8, WHITE, 1); else rr(V0 + 18, 164, 326, 40, 40, 20, WHITE, 1);
+    hit(130, 292, 108, 108, H_REC, 0);
+    text(V0 + 19, st.rec ? "Listening" : "Tap to record", SCR_W / 2, 276, F22_6, WHITE, .85f, 1);
+}
+static void view_calendar(void)
+{
+    int first = (weekday(env.year, env.month, 1) + 6) % 7, n = days_in(env.year, env.month);
+    char s[4] = "";
+    text(V0, MON[env.month - 1], 30, 100, F30_7, WHITE, 1, 0);
+    for (int i = 0; i < 7; i++) { s[0] = "MTWTFSS"[i]; text(V0 + 1 + i, s, 46 + i * 46, 136, F20_6, WHITE, .55f, 1); }
+    for (int i = 1; i <= n; i++) {
+        int c = (first + i - 1) % 7, row = (first + i - 1) / 7;
+        float X = 46 + c * 46, Y = 172 + row * (first + n > 35 ? 41 : 47);
+        bool today = i == env.day;
+        if (today) rr(V0 + 8, X - 19, Y - 19, 38, 38, 19, RGB(232, 66, 50), 1);
+        snprintf(s, sizeof s, "%d", i);
+        text(V0 + 8 + i, s, X, Y, today ? F22_7 : F22_5, WHITE, c > 4 && !today ? .65f : 1, 1);
+    }
+}
+static void view_level(void)
+{
+    char s[8] = "Level";
+    arc(V0, SCR_W / 2, 216, 126, 2, 1, WHITE, .35f);
+    arc(V0 + 1, SCR_W / 2, 216, 46, 1.5f, 1, WHITE, .7f);
+    glass(V0 + 2, SCR_W / 2 + S.bubx.x * 86 - 40, 216 + S.buby.x * 86 - 40, 80, 80, 40, 0x9996FAEBu);
+    int a = rnd(hypotf(env.tilt[0], env.tilt[1]) * 30);
+    if (a) snprintf(s, sizeof s, "%d\1", a);
+    text(V0 + 3, s, SCR_W / 2, 376, F30_7, a ? WHITE : RGB(120, 240, 200), 1, 1);
+}
+static void view_clock(void) // set the time and date
+{
+    char s[8];
+    for (int i = 0; i < 2; i++) {
+        float x = i ? 262 : 106;
+        rr(V0 + i, x - 50, 74, 100, 48, 24, WHITE, .16f);
+        rr(V0 + 2 + i, x - 50, 218, 100, 48, 24, WHITE, .16f);
+        text(V0 + 4 + i, "+", x, 97, F30_7, WHITE, 1, 1);
+        text(V0 + 6 + i, "-", x, 241, F30_7, WHITE, 1, 1);
+        snprintf(s, sizeof s, "%02d", i ? env.min : env.hour);
+        text(V0 + 8 + i, s, x, 171, F68_6, WHITE, 1, 1);
+        hit(x - 64, 66, 128, 64, H_UP, i);
+        hit(x - 64, 210, 128, 64, H_DN, i);
+    }
+    text(V0 + 10, ":", SCR_W / 2, 168, F68_6, WHITE, 1, 1);
+    for (int i = 0; i < 3; i++) {
+        float x = 28 + i * 108;
+        char m[8];
+        rr(V0 + 11 + i, x, 288, 96, 46, 23, WHITE, .16f);
+        if (i == 1) snprintf(m, sizeof m, "%.3s", MON[env.month - 1]); else snprintf(m, sizeof m, "%d", i ? env.year % 10000 : env.day);
+        text(V0 + 14 + i, m, x + 48, 311, F22_6, WHITE, 1, 1);
+        hit(x - 4, 280, 104, 62, H_DAY + i, 0);
+    }
+    text(V0 + 17, "Tap the date to change it", SCR_W / 2, 354, F20_5, WHITE, .75f, 1);
+    rr(V0 + 18, 124, 374, 120, 46, 23, WHITE, .92f);
+    text(V0 + 19, "Done", SCR_W / 2, 397, F22_6, INK, 1, 1);
+    hit(100, 366, 168, 62, H_DONE, 0);
+}
+/* ---------- keyboard ---------- */
+// Keys are narrow, so the one under the finger shows large above it, and lifting the finger types it.
+enum { K_SHIFT = 1, K_DEL, K_SET, K_GO };
+typedef struct { float x, w; uint8_t c, row; } kkey_t;
+#define KEY_TOP 156
+#define KEY_ROW 65
+static int keys(kkey_t *k)
+{
+    static const char *const R[4][3] = { { "qwertyuiop", "asdfghjkl", "zxcvbnm" }, { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" }, { "1234567890", "@#$_&-+()/", "*\"':;!?" }, { "[]{}<>^~`|", "=%\\_-+*/:", ".,?!'\";" } };
+    const char *const *set = R[kb.symbols ? 1 + kb.symbols : kb.shift != SH_OFF];
+    int n = 0;
+    for (int r = 0; r < 3; r++) {
+        int len = strlen(set[r]);
+        if (r == 2) k[n++] = (kkey_t){ 4, 50, K_SHIFT, 2 };
+        for (int i = 0; i < len; i++) k[n++] = (kkey_t){ SCR_W / 2 - len * 18 + i * 36, 36, set[r][i], r };
+        if (r == 2) k[n++] = (kkey_t){ 314, 50, K_DEL, 2 };
+    }
+    static const kkey_t LAST[5] = { { 4, 64, K_SET, 3 }, { 68, 38, ',', 3 }, { 106, 116, ' ', 3 }, { 222, 38, '.', 3 }, { 260, 104, K_GO, 3 } };
+    for (int i = 0; i < 5; i++) k[n++] = LAST[i];
+    return n;
+}
+#define KEYS 36
+static void open_keys(bool town)
+{
+    memset(&kb, 0, sizeof kb);
+    kb.town = town; kb.key = -1; kb.shift = town ? SH_ONCE : SH_OFF;
+    st.page = P_KEYS;
+}
+static int key_at(float x, float y)
+{
+    kkey_t k[KEYS];
+    int n = keys(k), row = (int)clampf((y - KEY_TOP) / KEY_ROW, 0, 3), best = -1;
+    float d = 1e9f;
+    if (y < KEY_TOP - 46) return -1; // sliding up and away types nothing
+    for (int i = 0; i < n; i++) if (k[i].row == row) {
+        float e = x < k[i].x ? k[i].x - x : x > k[i].x + k[i].w ? x - k[i].x - k[i].w : 0;
+        if (e < d) { d = e; best = i; }
+    }
+    return best;
+}
+static void press_key(int i)
+{
+    kkey_t k[KEYS];
+    int n = keys(k), most = kb.town ? 40 : 63;
+    if (i < 0 || i >= n) return;
+    switch (k[i].c) {
+    case K_SHIFT: if (kb.symbols) kb.symbols = 3 - kb.symbols; else kb.shift = (kb.shift + 1) % 3; break;
+    case K_SET: kb.symbols = !kb.symbols; break;
+    case K_DEL: if (kb.n) kb.text[--kb.n] = 0; break;
+    case K_GO:
+        if (kb.town) { if (kb.n < 2) return; net.find = FIND_BUSY; net.ntowns = 0; st.page = P_TOWNS; ask(CMD_FIND, kb.text, 0); }
+        else { if (kb.n < 8) return; net.state = NET_JOINING; strcpy(net.ssid, st.joining); st.page = P_NETWORK; ask(CMD_JOIN, st.joining, kb.text); }
+        break;
+    default:
+        if (kb.n >= most) return;
+        kb.text[kb.n++] = k[i].c; kb.text[kb.n] = 0;
+        if (kb.shift == SH_ONCE) kb.shift = SH_OFF;
+        if (kb.town && k[i].c == ' ' && !kb.symbols && kb.shift == SH_OFF) kb.shift = SH_ONCE;
+    }
+}
+static void view_keys(void)
+{
+    kkey_t k[KEYS];
+    int n = keys(k);
+    char s[72];
+    bool ready = kb.town ? kb.n > 1 : kb.n > 7;
+    rr(V0, 14, 78, 340, 46, 23, 0, .35f);
+    const char *t = kb.text; // the end stays in view
+    int w = 0;
+    for (int i = kb.n - 1; i >= 0; i--) { w += (glyph(&font[F23_5], kb.text[i])->adv + 255) >> 8; if (w > 292 || kb.n - i > 42) { t = kb.text + i + 1; break; } }
+    char part[44];
+    snprintf(part, sizeof part, "%.43s", t);
+    float end = 34;
+    if (kb.n) { int a = text_asset(part, F23_5); text(V0 + 1, part, 32, 101, F23_5, WHITE, 1, 0); if (a >= 0) end = 32 + A[a].w; }
+    else text(V0 + 1, kb.town ? "Town or city" : "Password", 38, 101, F23_5, WHITE, .45f, 0);
+    rr(V0 + 2, end, 90, 2, 23, 1, RGB(120, 200, 255), 1);
+    if (kb.town) snprintf(s, sizeof s, "Add a state like this: Austin, TX");
+    else if (ready) { plain_text(s, st.joining, 34); }
+    else snprintf(s, sizeof s, "At least 8 characters");
+    text(V0 + 3, s, SCR_W / 2, 140, F20_5, WHITE, .7f, 1);
+    for (int i = 0; i < n; i++) {
+        float y = KEY_TOP + k[i].row * KEY_ROW, x = k[i].x;
+        char c[8] = { k[i].c };
+        bool strong = false, word = k[i].c <= K_GO;
+        if (k[i].c == K_SHIFT) { strcpy(c, kb.symbols == 1 ? "#+=" : kb.symbols ? "123" : "Aa"); strong = !kb.symbols && kb.shift != SH_OFF; }
+        if (k[i].c == K_DEL) strcpy(c, "Del");
+        if (k[i].c == K_SET) strcpy(c, kb.symbols ? "abc" : "123");
+        if (k[i].c == K_GO) { strcpy(c, kb.town ? "Search" : "Join"); strong = ready; }
+        if (k[i].c == ' ') strcpy(c, "space");
+        bool down = i == kb.key;
+        rr(V0 + 4 + i * 2, x + 2, y + 2, k[i].w - 4, KEY_ROW - 6, 11, WHITE, strong ? .92f : down ? .45f : word ? .1f : .18f);
+        text(V0 + 5 + i * 2, c, x + k[i].w / 2, y + 30, word ? F20_6 : k[i].c == ' ' ? F20_5 : F25_6, strong ? INK : WHITE, k[i].c == K_GO && !ready ? .45f : 1, 1);
+        if (k[i].c == K_SHIFT && kb.shift == SH_LOCK && !kb.symbols) rr(V0 + 80, x + 15, y + 46, 20, 3, 1.5f, INK, 1);
+    }
+    hit(0, KEY_TOP - 4, SCR_W, KEY_ROW * 4 + 6, H_KEY, 0);
+    if (kb.key >= 0 && kb.key < n && k[kb.key].c > ' ') { // the bubble
+        const kkey_t *b = &k[kb.key];
+        float x = clampf(b->x + b->w / 2 - 34, 4, SCR_W - 72), y = KEY_TOP + b->row * KEY_ROW - 74;
+        char c[2] = { b->c };
+        rr(V0 + 81, x, y, 68, 68, 20, WHITE, 1);
+        text(V0 + 82, c, x + 34, y + 33, F30_7, INK, 1, 1);
+    }
+}
+
+/* ---------- Wi-Fi and towns ---------- */
+static bool same_net(const char *ssid) { return net.ssid[0] && !strcmp(net.ssid, ssid); }
+static const char *net_words(void)
+{
+    switch (net.state) {
+    case NET_OFF: return "Wi-Fi is off";
+    case NET_JOINING: return "Connecting";
+    case NET_ON: return "Connected";
+    case NET_BAD_PASSWORD: return "That password didn\2t work";
+    case NET_NOT_FOUND: return "Not in range";
+    case NET_FAILED: return "Couldn\2t connect";
+    }
+    return "Not connected";
+}
+static void view_wifi(void)
+{
+    char s[40];
+    int from = st.list_from < net.naps ? st.list_from : 0, n = MIN(5, net.naps - from);
+    if (net.state == NET_OFF) {
+        text(V0, "Wi-Fi is off", SCR_W / 2, 190, F24_6, WHITE, 1, 1);
+        pill(V0 + 1, "Turn on", 114, 230, 140, 50, true, H_TOGGLE, 0);
+        return;
+    }
+    text(V0, net.scanning ? "Looking for networks" : n ? "Tap your network" : "No networks found", 30, 92, F21_5, WHITE, .8f, 0);
+    for (int i = 0; i < n; i++) {
+        const ap_t *a = &net.ap[from + i];
+        float y = 112 + i * 52;
+        bool on = same_net(a->ssid), strong = on && net.state == NET_ON;
+        uint32_t ink = strong ? INK : WHITE;
+        int id = V0 + 4 + i * 8, bars = a->rssi > -60 ? 4 : a->rssi > -70 ? 3 : a->rssi > -80 ? 2 : 1;
+        rr(id, 16, y, 336, 46, 20, WHITE, strong ? .92f : .15f);
+        plain_text(s, a->ssid, a->open ? 18 : 22);
+        text(id + 1, s, 34, y + 23, F22_6, ink, 1, 0);
+        if (a->open) text(id + 2, "Open", 300, y + 23, F20_5, ink, .65f, 2);
+        for (int k = 0; k < 4; k++) rr(id + 3 + k, 310 + k * 7, y + 30 - k * 5, 5, 6 + k * 5, 2, ink, k < bars ? 1 : .25f);
+        hit(10, y - 3, 348, 52, H_AP, from + i);
+    }
+    if (!n && !net.scanning) text(V0 + 1, "Only 2.4 GHz networks work here.", SCR_W / 2, 200, F21_5, WHITE, .8f, 1);
+    pill(V0 + 50, "Search again", 22, 380, 180, 42, false, H_SCAN, 0);
+    if (net.naps > 5) pill(V0 + 52, "More", 226, 380, 120, 42, false, H_MORE, 0);
+}
+static void view_network(void)
+{
+    char s[40];
+    bool on = same_net(st.joining);
+    int state = on ? net.state : NET_IDLE;
+    plain_text(s, st.joining, 24);
+    text(V0, s, SCR_W / 2, 130, F26_6, WHITE, 1, 1);
+    text(V0 + 1, on ? net_words() : "Not connected", SCR_W / 2, 168, F22_5, state == NET_ON ? RGB(120, 240, 200) : state >= NET_BAD_PASSWORD ? RGB(255, 170, 120) : WHITE, .9f, 1);
+    if (state == NET_ON && !place.name[0]) pill(V0 + 2, "Choose your town", 74, 216, 220, 52, true, H_PLACE, 0);
+    else if (state == NET_ON) pill(V0 + 2, "Done", 114, 216, 140, 52, true, H_BACK, 0);
+    else if (state != NET_JOINING) pill(V0 + 2, state == NET_IDLE ? "Connect" : "Try again", 104, 216, 160, 52, true, H_JOIN, 0);
+    if (on && state != NET_OFF) pill(V0 + 4, "Forget this network", 64, 296, 240, 50, false, H_FORGET, 0);
+}
+static void view_towns(void)
+{
+    if (net.find == FIND_BUSY || net.find == FIND_FAILED || !net.ntowns) {
+        bool busy = net.find == FIND_BUSY;
+        text(V0, busy ? "Searching" : net.find == FIND_FAILED ? net.state == NET_ON ? "The search didn\2t answer" : "No Wi-Fi connection" : "No town found", SCR_W / 2, 180, F24_6, WHITE, 1, 1);
+        if (!busy) pill(V0 + 1, "Search again", 94, 226, 180, 50, true, H_PLACE, 0);
+    } else for (int i = 0; i < net.ntowns; i++) {
+        float y = 78 + i * 64;
+        rr(V0 + 4 + i * 3, 16, y, 336, 58, 20, WHITE, .15f);
+        text(V0 + 5 + i * 3, net.town[i].name, 34, y + 20, F22_6, WHITE, 1, 0);
+        text(V0 + 6 + i * 3, net.town[i].area, 34, y + 43, F20_5, WHITE, .72f, 0);
+        hit(10, y - 3, 348, 64, H_TOWN, i);
+    }
+    text(V0 + 3, "Weather data by Open-Meteo.com", SCR_W / 2, 412, F20_5, WHITE, .6f, 1);
+}
+static void view_settings(void)
+{
+    text(V0 + 20, "Wallpaper", 30, 98, F23_6, WHITE, 1, 0);
+    for (int i = 0; i < 3; i++) {
+        float x = 28 + i * 106;
+        image(V0 + 21 + i, IMG_THUMB + i, x + 50, 178, 1);
+        if (st.wall == i) rr(V0 + 24, x + 36, 248, 28, 7, 3.5f, WHITE, 1);
+        hit(x, 114, 100, 150, H_WALL, i);
+    }
+    slider(SB, IMG_SUN, 276, st.bri, H_BRIGHT);
+    pill(V0 + 25, "Wi-Fi", 28, 360, 150, 50, false, H_WIFI, 0);
+    pill(V0 + 27, "Clock", 190, 360, 150, 50, false, H_CLOCK, 0);
+}
+static void page_view(void)
+{
+    switch (st.page) {
+    case P_CLOCK: view_clock(); break;
+    case P_WIFI: view_wifi(); break;
+    case P_NETWORK: view_network(); break;
+    case P_KEYS: view_keys(); break;
+    case P_TOWNS: view_towns(); break;
+    }
+}
+static const char *page_name(void) { return st.page == P_CLOCK ? "Clock" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : "Password"; }
+static void open_wifi(void)
+{
+    st.app = 8; st.page = P_WIFI; st.list_from = 0;
+    if (net.state != NET_OFF) { net.scanning = true; ask(CMD_SCAN, 0, 0); }
+}
+static void go_back(void)
+{
+    switch (st.page) {
+    case P_KEYS: st.page = kb.town ? st.app == 1 ? P_MAIN : P_NETWORK : P_WIFI; break;
+    case P_TOWNS: open_keys(true); break;
+    case P_NETWORK: open_wifi(); break;
+    default: st.page = P_MAIN;
+    }
+}
+
+enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_SHAKE };
+static struct { bool down, longp; float x, y, x0, y0, gx, gy, s0, path; double t0; int mode, n, icon; hit_t hot; bool hit; spring_t *s; struct { float x, y; double t; } h[12]; } F;
+
+/* ---------- dice ---------- */
+// The screens of the dice roller design, to the pixel. Its look fills the whole screen, so nothing of the launcher shows but the bar.
+enum { D_COUNT, D_LOOKS, D_ROLL, D_PREV, D_NEXT, D_USE, D_BODY, D_INK, D_LETTER, D_SAVE, D_FEWER, D_MORE, D_SIDES };
+#define BUTTON 0x1f1f23
+static void sign(int id, int img, float cx, float cy) { mask(id, FIRST_DICE + img, cx, cy, WHITE, 1); }
+static void button(int id, float x, float y, float w, float h, float r, bool strong, const char *s, int fi, int act)
+{
+    rr(id, x, y, w, h, r, strong ? WHITE : BUTTON, 1);
+    if (s) text(id + 1, s, x + w / 2, y + h / 2, fi, strong ? 0 : WHITE, 1, 1);
+    hit(x, y, w, h, H_DICE, act);
+}
+static dice_set_t dice_seen(void) // what the picture shows
+{
+    dice_set_t d = dice;
+    if (st.page == P_LOOKS) d.theme = dc.peek;
+    if (st.page == P_OWN) d.theme = 6;
+    return d;
+}
+static void dice_picture(int id, float x, float y, int size, float r) // size 0 is the tray
+{
+    int X = rnd(x + G.x), Y = rnd(y + G.y);
+    uint8_t a = opacity(1);
+    if (!a) return;
+    op_t *o = push(id, OP_DICE, X, Y, X + (size ? size : SCR_W), Y + (size ? size : TRAY_H));
+    o->alpha = a; o->serial = size;
+    o->p[0] = X; o->p[1] = Y; o->p[4] = r;
+    dc.shown = o->type == OP_DICE; dc.size = size; dc.x = X; dc.y = Y;
+}
+static void view_roll(float r)
+{
+    char s[16];
+    int t = dice_total();
+    dice_picture(V0, 0, 0, 0, r);
+    hit(0, 0, SCR_W, TRAY_H, H_TRAY, 0);
+    snprintf(s, sizeof s, dice.sides == PERCENT ? "d%%" : "%dd%d", dice.count, dice.sides);
+    button(V0 + 1, 18, 336, 114, 88, 28, false, s, R30_5, D_COUNT);
+    button(V0 + 3, 236, 336, 114, 88, 28, false, dice_theme(dice.theme), R26_5, D_LOOKS);
+    if (t < 0) strcpy(s, "\3"); else snprintf(s, sizeof s, "%d", t);
+    text(V0 + 5, s, SCR_W / 2, 380, t > 99 ? R48_7 : R60_7, WHITE, 1, 1);
+}
+static void view_looks(float r)
+{
+    char s[28];
+    dice_picture(V0 + 10, 98, 29, 172, r);
+    button(V0 + 11, 18, 35, 72, 160, 28, false, 0, 0, D_PREV); sign(V0 + 12, DI_PREV, 54, 115);
+    button(V0 + 13, 278, 35, 72, 160, 28, false, 0, 0, D_NEXT); sign(V0 + 14, DI_NEXT, 314, 115);
+    text(V0 + 15, dc.peek == 6 ? "Your own" : dice_theme(dc.peek), SCR_W / 2, 241, R44_7, WHITE, 1, 1);
+    snprintf(s, sizeof s, "%d of %d", dc.peek + 1, DICE_THEMES);
+    text(V0 + 16, s, SCR_W / 2, 296, R26_5, 0xb9b9c2, 1, 1);
+    button(V0 + 17, 18, 336, 96, 88, 28, false, 0, 0, D_ROLL); sign(V0 + 18, DI_CLOSE, 66, 380);
+    button(V0 + 19, 126, 336, 224, 88, 28, true, dc.peek == 6 ? "Design it" : "Use", R32_7, D_USE);
+}
+static void view_own(float r)
+{
+    static const char *const N[3] = { "Die", "Ink", "Font" };
+    dice_picture(V0 + 30, 92, 18, 184, r);
+    for (int i = 0; i < 3; i++) {
+        float x = 18 + i * 114, round = i ? 22 : 12;
+        button(V0 + 31 + i * 5, x, 210, 104, 112, 26, false, 0, 0, D_BODY + i);
+        if (i < 2) { rr(V0 + 32 + i * 5, x + 30, 224.5f, 44, 44, round, WHITE, 1); rr(V0 + 33 + i * 5, x + 32, 226.5f, 40, 40, round - 2, i ? dice_ink(dice.ink) : dice_body(dice.body), 1); }
+        else sign(V0 + 32 + i * 5, DI_FONT_SLAB + dice.letters, x + 52, 246);
+        text(V0 + 34 + i * 5, N[i], x + 52, 292, R26_5, WHITE, 1, 1);
+    }
+    button(V0 + 50, 18, 336, 96, 88, 28, false, 0, 0, D_LOOKS); sign(V0 + 51, DI_CLOSE, 66, 380);
+    button(V0 + 52, 126, 336, 224, 88, 28, true, "Save", R32_7, D_SAVE);
+}
+static const uint8_t KIND[7] = { 4, 6, 8, 10, 12, 20, PERCENT };
+static void view_count(void)
+{
+    char s[8];
+    const bool percent = dice.sides == PERCENT;
+    for (int i = 0; i < 6; i++) { snprintf(s, sizeof s, "d%d", KIND[i]); button(V0 + 60 + i * 2, 18 + i % 4 * 85, 18 + i / 4 * 98, 77, 88, 26, dice.sides == KIND[i], s, R34_7, D_SIDES + i); }
+    button(V0 + 80, 188, 116, 162, 88, 26, percent, "Percentile", R26_5, D_SIDES + 6);
+    button(V0 + 77, 18, 336, 332, 88, 28, true, "Done", R32_7, D_ROLL);
+    if (percent) { text(V0 + 74, "1 to 100", SCR_W / 2, 270, R44_7, WHITE, 1, 1); return; } // always one die for the tens and one for the ones
+    button(V0 + 72, 18, 226, 104, 88, 26, false, 0, 0, D_FEWER); sign(V0 + 73, DI_FEWER, 70, 270);
+    snprintf(s, sizeof s, "%d", dice.count);
+    text(V0 + 74, s, SCR_W / 2, 270, R60_7, WHITE, 1, 1);
+    button(V0 + 75, 246, 226, 104, 88, 26, false, 0, 0, D_MORE); sign(V0 + 76, DI_MORE, 298, 270);
+}
+static void dice_app(float e, float x, float y, float w, float h, float ix, float iy, float z)
+{
+    float r = dc.full ? 0 : 24 + rnd(e * 8) * 4, k = ramp(e, 0, .9f);
+    rr(APPV, x, y, w, h, r, 0, 1);
+    dice_panel((rect_t){ rnd(x), rnd(y), rnd(x + w), rnd(y + h) });
+    nhits = 0;
+    hit(0, 0, SCR_W, SCR_H, H_NONE, 0);
+    app_icon(APPI, DICE, mix(ix, SCR_W / 2, k), mix(iy, 165, k), mix(z, 78, k), 1 - ramp(e, .3f, .75f));
+    G.a = ramp(e, .6f, .96f);
+    G.y = (1 - e) * 70;
+    if (!dc.full) { G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3; }
+    if (G.a > 0) switch (st.page) {
+    case P_LOOKS: view_looks(r); break;
+    case P_OWN: view_own(r); break;
+    case P_COUNT: view_count(); break;
+    default: view_roll(r);
+    }
+    rr(BAR, 136, 434, 96, 6, 3, WHITE, .5f);
+    G.a = 1; G.y = 0; G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
+}
+static void dice_tap(int act)
+{
+    switch (act) {
+    case D_COUNT: st.page = P_COUNT; break;
+    case D_LOOKS: if (st.page == P_MAIN) dc.peek = dice.theme; st.page = P_LOOKS; break;
+    case D_ROLL: st.page = P_MAIN; break;
+    case D_PREV: dc.peek = (dc.peek + DICE_THEMES - 1) % DICE_THEMES; break;
+    case D_NEXT: dc.peek = (dc.peek + 1) % DICE_THEMES; break;
+    case D_USE: if (dc.peek == 6) st.page = P_OWN; else { dice.theme = dc.peek; st.page = P_MAIN; } break;
+    case D_BODY: dice.body = (dice.body + 1) % DICE_BODIES; break;
+    case D_INK: dice.ink = (dice.ink + 1) % DICE_INKS; break;
+    case D_LETTER: dice.letters = (dice.letters + 1) % DICE_LETTERS; break;
+    case D_SAVE: dice.theme = 6; st.page = P_MAIN; break;
+    case D_FEWER: dice.count = MAX(1, dice.count - 1); break;
+    case D_MORE: dice.count = MIN(MAX_DICE, dice.count + 1); break;
+    default: dice.sides = KIND[act - D_SIDES];
+    }
+    dice_use(&dice);
+}
+static bool dice_out(void) { return st.app == DICE && st.page == P_MAIN && S.app.t == 1 && S.app.x > .9f; }
+bool ui_wants_motion(void) { return dice_out(); }
+bool ui_motion(float gx, float gy, float gz, float dt) { return dice_out() && !F.down && dice_motion(gx, gy, gz, dt); }
+static bool dice_before(float dt, double ms) // memory and physics
+{
+    bool other = st.app >= 0 && st.app != DICE;
+    if (st.app == DICE && !dc.lent) { dc.lent = true; dice_pool(frost_lend(&scene, SMOKE)); dice_use(&dice); }
+    if (dc.lent && (other || (st.app < 0 && F.down && F.icon >= 0 && F.icon != DICE))) { dc.lent = false; dice_pool(0); frost_return(&scene); }
+    dc.full = st.app == DICE && S.app.t == 1 && S.app.x > .998f && !S.app.held;
+    dc.shown = false;
+    dc.rolling = st.app == DICE && st.page == P_MAIN && S.app.x > .5f && dice_step(dt);
+    if (st.app == DICE && (st.page == P_LOOKS || st.page == P_OWN)) dc.turn = fmodf(dc.turn + dt * .8f, 2 * PI2);
+    if (st.app >= 0 || F.down) dc.rest = ms;
+    return dc.rolling;
+}
+
+static void app_view(void)
+{
+    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings, 0 };
+    if (st.app < 0) return;
+    float p = S.app.x;
+    if (p <= .004f && S.app.t == 0 && !S.app.held) { st.app = -1; st.page = P_MAIN; return; }
+    float e = clampf(p, 0, 1), ix = CX[SLOT[st.app] % 3], iy = icon_y(st.app, clampf(S.sheet.x, 0, 1)), z = icon_size(S.sheet.x);
+    float x = mix(ix - z / 2, 0, e), y = mix(iy - z / 2, 0, e), w = mix(z, SCR_W, e), h = mix(z, SCR_H, e), k = ramp(e, 0, .9f);
+    char s[8];
+    if (st.app == DICE) { dice_app(e, x, y, w, h, ix, iy, z); return; }
+    glass(APPV, x, y, w, h, 24 + rnd(e * 8) * 4, (uint32_t)APP[st.app].a << 24 | RGB(APP[st.app].r, APP[st.app].g, APP[st.app].b));
+    nhits = 0;
+    hit(0, 0, SCR_W, SCR_H, H_NONE, 0);
+    app_icon(APPI, st.app, mix(ix, 52, k), mix(iy, 44, k), mix(z, 40, k), 1);
+    G.a = ramp(e, .6f, .96f);
+    G.y = (1 - e) * 70;
+    G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3;
+    text(APPN, st.page ? page_name() : APP[st.app].name, 84, 44, F24_6, WHITE, 1, 0);
+    snprintf(s, sizeof s, "%02d:%02d", env.hour % 100, env.min % 100);
+    if (!st.page) text(APPT, s, 334, 44, F22_6, WHITE, .85f, 2);
+    else if (st.page != P_CLOCK) {
+        rr(BACK, 256, 24, 92, 40, 20, WHITE, .16f);
+        text(BACK + 1, "Back", 302, 44, F21_6, WHITE, 1, 1);
+        hit(236, 0, 132, 72, H_BACK, 0);
+    }
+    if (G.a > 0 && (st.app != 7 || e > .97f)) { if (st.page) page_view(); else VIEW[st.app](); }
+    rr(BAR, 136, 432, 96, 6, 3, WHITE, .7f);
+    G.a = 1; G.y = 0; G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
+}
+
+/* ---------- gestures ---------- */
+
+static void velocity(float *vx, float *vy)
+{
+    int a = 0, b = F.n - 1;
+    for (int i = 0; i < F.n; i++) if (F.h[b].t - F.h[i].t <= 90) { a = i; break; }
+    float dt = MAX(.012f, (float)((F.h[b].t - F.h[a].t) / 1000));
+    *vx = (F.h[b].x - F.h[a].x) / dt;
+    *vy = (F.h[b].y - F.h[a].y) / dt;
+}
+static void grab(spring_t *s) { s->held = true; s->v = 0; F.s = s; F.s0 = s->x; }
+static void press_none(void) { for (int i = 0; i < APPS; i++) S.press[i].t = 1; }
+static void start_spread(int wall, float x, float y)
+{
+    if (spread_.on) return;
+    spread_.on = true; spread_.wall = st.wall = wall; spread_.x = x; spread_.y = y; spread_.r = 0;
+    scene.moving_wall = true;
+    glass_wall_changed(&scene, false);
+}
+static void drag(const hit_t *h, float x)
+{
+    float v = clampf((x - h->left - 28 - 6 - 31) / 238, 0, 1);
+    if (h->kind == H_BRIGHT) st.bri = v;
+    if (h->kind == H_VOLUME) st.vol = v;
+    if (h->kind == H_SEEK) st.song = clampf((x - 44) / 280, 0, 1) * 212;
+}
+static void changed_clock(void)
+{
+    int n = days_in(env.year, env.month);
+    if (env.day > n) env.day = n;
+    if (ui_set_clock) ui_set_clock();
+}
+static void tap(const hit_t *h)
+{
+    switch (h->kind) {
+    case H_APP: st.app = h->i; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); break;
+    case H_TOGGLE: st.on ^= 1 << h->i; S.tog[h->i].t = st.on >> h->i & 1;
+        if (h->i) break;
+        net.state = !(st.on & 1) ? NET_OFF : net.ssid[0] ? NET_JOINING : NET_IDLE; // net.c follows in a moment
+        if (st.on & 1 && (!net.ssid[0] || st.page == P_WIFI)) { S.app.t = 1; open_wifi(); }
+        break;
+    case H_PLAY: st.play = !st.play; break;
+    case H_RESTART: st.song = 0; break;
+    case H_TIMER:
+        if (time_left() <= 0) { st.timer_on = false; st.timer_left = 300; }
+        else if (st.timer_on) { st.timer_left = time_left(); st.timer_on = false; }
+        else { st.timer_end = st.now + st.timer_left * 1000; st.timer_on = true; }
+        break;
+    case H_LAMP: st.lamps ^= 1 << h->i; S.lamp[h->i].t = st.lamps >> h->i & 1; break;
+    case H_REC: st.rec = !st.rec; break;
+    case H_WALL: if (st.wall != h->i) start_spread(h->i, F.x, F.y); break;
+    case H_CLOCK: st.page = P_CLOCK; break;
+    case H_DONE: st.page = P_MAIN; break;
+    case H_BACK: go_back(); break;
+    case H_WIFI: open_wifi(); break;
+    case H_SCAN: net.scanning = true; st.list_from = 0; ask(CMD_SCAN, 0, 0); break;
+    case H_MORE: st.list_from = st.list_from + 5 < net.naps ? st.list_from + 5 : 0; break;
+    case H_AP:
+        if (h->i >= net.naps) break;
+        strcpy(st.joining, net.ap[h->i].ssid);
+        if (same_net(st.joining)) { st.page = P_NETWORK; break; }
+        // fall through
+    case H_JOIN: {
+        bool open = false;
+        for (int i = 0; i < net.naps; i++) if (!strcmp(net.ap[i].ssid, st.joining)) { open = net.ap[i].open; break; }
+        if (!open && !(same_net(st.joining) && net.state != NET_BAD_PASSWORD)) { open_keys(false); break; }
+        net.state = NET_JOINING; strcpy(net.ssid, st.joining); st.page = P_NETWORK;
+        ask(CMD_JOIN, st.joining, open ? "" : 0); // 0: the password it already has
+        break; }
+    case H_FORGET: net.state = NET_IDLE; net.ssid[0] = 0; ask(CMD_FORGET, 0, 0); open_wifi(); break;
+    case H_PLACE: open_keys(true); break;
+    case H_TOWN:
+        if (h->i >= net.ntowns) break;
+        place = net.town[h->i]; ui_fahrenheit = place.fahrenheit;
+        net.has_weather = net.weather_failed = false;
+        st.app = 1; st.page = P_MAIN;
+        ask(CMD_WEATHER, 0, 0);
+        break;
+    case H_TRAY: dice_toss(); break;
+    case H_DICE: dice_tap(h->i); break;
+    case H_UNIT: ui_fahrenheit = !ui_fahrenheit; break;
+    case H_UP: case H_DN: {
+        int d = h->kind == H_UP ? 1 : -1;
+        if (h->i) env.min = (env.min + 60 + d) % 60; else env.hour = (env.hour + 24 + d) % 24;
+        changed_clock();
+        break; }
+    case H_DAY: env.day = env.day % days_in(env.year, env.month) + 1; changed_clock(); break;
+    case H_MONTH: env.month = env.month % 12 + 1; changed_clock(); break;
+    case H_YEAR: env.year = env.year >= 2035 ? 2026 : env.year + 1; changed_clock(); break;
+    }
+}
+void ui_down(float x, float y, double t)
+{
+    if (F.down) return;
+    memset(&F, 0, sizeof F);
+    F.down = true; F.x = F.x0 = x; F.y = F.y0 = y; F.t0 = t; F.n = 1; F.icon = -1;
+    F.h[0].x = x; F.h[0].y = y; F.h[0].t = t;
+    for (int i = nhits - 1; i >= 0; i--) {
+        const hit_t *h = &hits_[i];
+        if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) { F.hot = *h; F.hit = true; break; }
+    }
+    if (F.hit && F.hot.kind == H_APP) { F.icon = F.hot.i; S.press[F.icon].t = .86f; }
+    if (F.hit && F.hot.kind == H_KEY) { kb.key = key_at(x, y); kb.since = t; }
+    if (!F.hit || !quiet(F.hot.kind)) S.lens.t = 1;
+}
+static float rub(float v) { return v < 0 ? v * .25f : v > 1 ? 1 + (v - 1) * .25f : v; }
+void ui_move(float x, float y, double t)
+{
+    if (!F.down) return;
+    float mx = x - F.x, my = y - F.y;
+    F.x = x; F.y = y;
+    if (F.n == 12) { memmove(F.h, F.h + 1, sizeof F.h[0] * 11); F.n--; }
+    F.h[F.n].x = x; F.h[F.n].y = y; F.h[F.n++].t = t;
+    float dx = x - F.x0, dy = y - F.y0;
+    if (F.hit && F.hot.kind == H_KEY) { int k = key_at(x, y); if (k != kb.key) { kb.key = k; kb.since = t; } return; }
+    if (F.mode == M_DRAG) { drag(&F.hot, x); return; }
+    if (F.hit && F.hot.kind == H_TRAY && (!F.mode || F.mode == M_SHAKE) && !(!F.mode && F.x0 < 24 && dx > fabsf(dy))) { // the finger moves the tray
+        F.path += hypotf(mx, my);
+        if (F.path > 14) { F.mode = M_SHAKE; dice_shake(mx, my); }
+        return;
+    }
+    if (!F.mode && hypotf(dx, dy) > 10) {
+        press_none();
+        bool v = fabsf(dy) > fabsf(dx);
+        F.mode = M_NONE;
+        if (F.hit && is_drag(F.hot.kind) && !v) { F.mode = M_DRAG; drag(&F.hot, x); return; } // sideways moves the slider, up or down still swipes
+        if (st.app >= 0) { if (v ? dy < 0 && F.y0 > 300 : dx > 0 && F.x0 < 56) { F.mode = v ? M_HOME : M_BACK; grab(&S.app); } }
+        else if (S.ctl.t > .5f) { if (v && dy < 0) { F.mode = M_CTL; grab(&S.ctl); } }
+        else if (S.sheet.t > .5f) { if (v && dy > 0) { F.mode = M_SHEET; grab(&S.sheet); } }
+        else if (v) { F.mode = dy < 0 ? M_SHEET : M_CTL; grab(dy < 0 ? &S.sheet : &S.ctl); }
+        else { F.mode = M_CARD; grab(&S.card); }
+        F.gx = x; F.gy = y;
+    }
+    if (!F.s) return;
+    float ex = x - F.gx, ey = y - F.gy, v;
+    switch (F.mode) {
+    case M_SHEET: F.s->x = rub(F.s0 - ey / 316); break;
+    case M_CTL: F.s->x = rub(F.s0 + ey / 320); break;
+    case M_CARD: v = F.s0 - ex / 352; F.s->x = v < 0 ? v * .3f : v > 3 ? 3 + (v - 3) * .3f : v; break;
+    case M_HOME: F.s->x = clampf(F.s0 + ey / 380, .12f, 1); break;
+    case M_BACK: F.s->x = clampf(F.s0 - ex / 420, .12f, 1); break;
+    }
+}
+void ui_up(void)
+{
+    if (!F.down) return;
+    F.down = false;
+    S.lens.t = 0;
+    press_none();
+    if (F.hit && F.hot.kind == H_KEY) { int k = kb.key; kb.key = -1; if (st.page == P_KEYS && !kb.repeated) press_key(k); kb.repeated = false; return; }
+    float vx, vy;
+    velocity(&vx, &vy);
+    if (!F.mode) {
+        if (F.longp) return;
+        if (F.hit && is_drag(F.hot.kind)) drag(&F.hot, F.x); else if (F.hit) tap(&F.hot); else if (S.ctl.t > .5f) S.ctl.t = 0;
+        return;
+    }
+    if (F.mode == M_SHAKE) dice_let_go();
+    spring_t *s = F.s;
+    if (!s) return;
+    s->held = false;
+    switch (F.mode) {
+    case M_SHEET: s->v = -vy / 316; s->t = s->x + s->v * .18f > .5f; break;
+    case M_CTL: s->v = vy / 320; s->t = s->x + s->v * .18f > .5f; break;
+    case M_CARD: s->v = -vx / 352; { float o = rnd(F.s0); s->t = clampf(rnd(s->x + s->v * .16f), MAX(0, o - 1), MIN(3, o + 1)); } break;
+    case M_HOME: s->v = vy / 380; s->t = s->x + s->v * .2f < .72f ? 0 : 1; break;
+    case M_BACK: s->v = -vx / 420; s->t = s->x + s->v * .2f < .78f ? 0 : 1; break;
+    }
+}
+void ui_home(void)
+{
+    if (F.down) return;
+    if (S.app.t > 0 && st.page) st.page = P_MAIN;
+    if (S.app.t > 0) S.app.t = 0; else S.sheet.t = 0;
+    S.ctl.t = 0;
+}
+
+/* ---------- dirty areas ---------- */
+static rect_t dirty[MAX_ITEMS];
+static int nd;
+static int area(rect_t r) { return (r.x1 - r.x0) * (r.y1 - r.y0); }
+static bool touch(rect_t a, rect_t b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }
+static void add(rect_t r) // keeps the list short by joining areas when that costs few extra pixels
+{
+    r = (rect_t){ MAX(0, r.x0) & ~1, MAX(0, r.y0) & ~1, MIN(SCR_W, (r.x1 + 1) & ~1), MIN(SCR_H, (r.y1 + 1) & ~1) }; // the panel needs even windows
+    if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
+    for (int i = 0; i < nd; i++) {
+        rect_t u = { MIN(r.x0, dirty[i].x0), MIN(r.y0, dirty[i].y0), MAX(r.x1, dirty[i].x1), MAX(r.y1, dirty[i].y1) };
+        if (area(u) > area(r) + area(dirty[i]) + 700) continue;
+        r = u;
+        dirty[i] = dirty[--nd];
+        i = -1; // the bigger area may now join others
+    }
+    if (nd < LEN(dirty)) dirty[nd++] = r;
+}
+static int band(int r) { int B = MIN(BEZEL, r); return (int)ceilf(MAX(B, r - (r - B) * .7071f)) + 2; }
+static void add_rim(const op_t *a, const op_t *b) // the inside of moving glass stays the same, so only its edges count
+{
+    int ax = a->p[0] / 2, ay = a->p[1] / 2, aX = ax + a->p[2] / 2, aY = ay + a->p[3] / 2, bx = b->p[0] / 2, by = b->p[1] / 2, bX = bx + b->p[2] / 2, bY = by + b->p[3] / 2;
+    int k = MAX(band(a->p[4] / 2), band(b->p[4] / 2)), x0 = MIN(ax, bx) - 1, x1 = MAX(aX, bX) + 1, y0 = MIN(ay, by) - 1, y1 = MAX(aY, bY) + 1;
+    int l = MAX(ax, bx) + k, r = MIN(aX, bX) - k, t = MAX(ay, by) + k, e = MIN(aY, bY) - k;
+    if (l >= r || t >= e) { add((rect_t){ x0, y0, x1, y1 }); return; }
+    add((rect_t){ x0, y0, x1, t }); add((rect_t){ x0, e, x1, y1 }); add((rect_t){ x0, t, l, e }); add((rect_t){ r, t, x1, e });
+}
+static void find_changes(void)
+{
+    static uint8_t at[256];
+    const item_t *old = list[!cur], *now = list[cur];
+    memset(at, 0, sizeof at);
+    for (int i = 0; i < count[!cur]; i++) at[old[i].id] = i + 1;
+    for (int i = 0; i < count[cur]; i++) {
+        const op_t *o = &now[i].op, *p = at[now[i].id] ? &old[at[now[i].id] - 1].op : 0;
+        at[now[i].id] = 0;
+        if (!p) { add(o->b); continue; }
+        bool lit = light_x != was_lx || light_y != was_ly;
+        if (o->type == OP_GLASS && p->type == OP_GLASS && frost_key(o) == frost_key(p)) { if (memcmp(o->p, p->p, sizeof o->p) || lit) add_rim(p, o); }
+        else if (memcmp(o, p, sizeof *o) || (lit && o->type == OP_GLYPH)) { add(p->b); add(o->b); }
+    }
+    for (int i = 0; i < count[!cur]; i++) if (at[old[i].id]) add(old[i].op.b);
+}
+
+/* ---------- a new wallpaper spreads from the finger ---------- */
+static void spread_step(float dt)
+{
+    if (!spread_.on) return;
+    const uint16_t *nw = wallpaper(spread_.wall, 0), *nb = wallpaper(spread_.wall, 1);
+    float r0 = spread_.r, r1 = spread_.r = r0 + dt * 620;
+    uint32_t keys[4];
+    int nk = 0;
+    for (int i = 0; i < count[cur]; i++) if (list[cur][i].op.type == OP_GLASS) { // glass on screen follows along, the rest is made again later
+        uint32_t k = frost_key(&list[cur][i].op);
+        bool have = false;
+        for (int j = 0; j < nk; j++) have |= keys[j] == k;
+        if (!have && nk < 4) keys[nk++] = k;
+    }
+    bool last = r1 > 580;
+    for (int y = 0; y < SCR_H; y++) {
+        float dy = y - spread_.y, q = r1 * r1 - dy * dy, q0 = r0 * r0 - dy * dy;
+        if (q < 0) continue;
+        int half = (int)sqrtf(q), in = q0 > 0 ? (int)sqrtf(q0) - 1 : -1, cx = (int)spread_.x;
+        int a = MAX(0, cx - half), b = MIN(SCR_W, cx + half + 1), c = in > 0 ? MAX(a, MIN(b, cx - in)) : b, d = in > 0 ? MIN(b, MAX(a, cx + in)) : b;
+        const int span[2][2] = { { a, c }, { d, b } };
+        for (int k = 0; k < 2; k++) {
+            int n = span[k][1] - span[k][0], at = y * SCR_W + span[k][0];
+            if (n <= 0) continue;
+            memcpy(wall_px + at, nw + at, n * 2);
+            memcpy(blur_px + at, nb + at, n * 2);
+        }
+    }
+    for (int k = 0; k < nk; k++) { // rows of the ring, tinted again
+        int y0 = MAX(0, (int)(spread_.y - r1) - 1), y1 = MIN(SCR_H, (int)(spread_.y + r1) + 2);
+        frost_copy(&scene, keys[k], y0 * SCR_W, (y1 - y0) * SCR_W);
+    }
+    for (int ty = 0; ty < SCR_H; ty += 56) for (int tx = 0; tx < SCR_W; tx += 46) {
+        float nx = clampf(spread_.x, tx, tx + 46) - spread_.x, ny = clampf(spread_.y, ty, ty + 56) - spread_.y;
+        float fx = MAX(spread_.x - tx, tx + 46 - spread_.x), fy = MAX(spread_.y - ty, ty + 56 - spread_.y);
+        if (hypotf(nx, ny) > r1 + 2 || hypotf(fx, fy) < r0 - 3) continue;
+        add((rect_t){ tx - 32, ty - 32, tx + 46 + 32, ty + 56 + 32 }); // edges bend light by up to 30 px
+    }
+    if (last) {
+        memcpy(wall_px, nw, SCR_W * SCR_H * 2);
+        memcpy(blur_px, nb, SCR_W * SCR_H * 2);
+        spread_.on = scene.moving_wall = false;
+        glass_wall_changed(&scene, true);
+        redraw_all = true;
+    }
+}
+
+/* ---------- one frame ---------- */
+static frame_t frame;
+static op_t ops[MAX_ITEMS];
+static lens_t lens, last_lens;
+static bool has_lens, had_lens, moving;
+static float lens_x, lens_y;
+
+bool ui_touched(void) { return F.down; }
+bool ui_busy(void) { return moving || F.down || spread_.on || st.rec; }
+void ui_redraw(void) { redraw_all = true; }
+
+static void find_lens(void)
+{
+    float k = clampf(S.lens.x, 0, 1.15f), vx = 0, vy = 0;
+    has_lens = false;
+    if (k <= .03f) return;
+    if (F.down) { lens_x = F.x; lens_y = F.y; if (F.n > 2) velocity(&vx, &vy); }
+    float R = 58 * k, rx = R * (1 + clampf(fabsf(vx) / 5000 - fabsf(vy) / 9000, -.12f, .22f)), ry = R * (1 + clampf(fabsf(vy) / 5000 - fabsf(vx) / 9000, -.12f, .22f));
+    lens = (lens_t){ { MAX(0, (int)floorf(lens_x - rx - 1)), MAX(0, (int)floorf(lens_y - ry - 1)), MIN(SCR_W, (int)ceilf(lens_x + rx + 1)), MIN(SCR_H, (int)ceilf(lens_y + ry + 1)) },
+        rnd(lens_x * 2) * .5f, rnd(lens_y * 2) * .5f, rnd(rx * 2) * .5f, rnd(ry * 2) * .5f, roundf(clampf(k, 0, 1) * 50) / 50 };
+    has_lens = lens.b.x1 > lens.b.x0 && lens.b.y1 > lens.b.y0 && lens.rx > 1 && lens.ry > 1;
+}
+
+const frame_t *ui_frame(float dt, double ms)
+{
+    st.now = ms;
+    if (dt > .05f) dt = .05f;
+    S.bubx.t = st.app == 7 ? -env.tilt[0] : S.bubx.t;
+    S.buby.t = st.app == 7 ? -env.tilt[1] : S.buby.t;
+    moving = step(dt);
+    moving |= dice_before(dt, ms);
+    nd = 0;
+    spread_step(dt);
+    if (F.down && !F.mode && !F.longp && ms - F.t0 > 520 && !F.hit && st.app < 0 && S.ctl.t < .5f && S.sheet.t < .5f) { F.longp = true; start_spread((st.wall + 1) % 3, F.x, F.y); }
+    if (F.down && kb.key >= 0 && st.page == P_KEYS && ms - kb.since > (kb.repeated ? 90 : 500)) { // holding Del keeps deleting
+        kkey_t k[KEYS];
+        if (kb.key < keys(k) && k[kb.key].c == K_DEL) { press_key(kb.key); kb.repeated = true; kb.since = ms; }
+    }
+    float a = -.53f + env.light[0] * 1.1f, b = -.85f + env.light[1] * 1.1f, l = hypotf(a, b);
+    if (l < .001f) l = 1;
+    light_x = roundf(a / l * 25) / 25; light_y = roundf(b / l * 25) / 25;
+    glass_light(&scene, light_x, light_y);
+    if (st.play) { st.song_dt += dt; if (st.song_dt >= 1) { st.song = fmodf(st.song + floorf(st.song_dt), 212); st.song_dt = fmodf(st.song_dt, 1); } }
+
+    cur = !cur;
+    count[cur] = nhits = 0;
+    if (ntext > MAX_TEXT * 3 / 4 || text_used > TEXT_BYTES * 3 / 4) { ntext = text_used = 0; text_serial++; }
+    G.a = 1; G.x = G.y = G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
+    if (!dc.full) home(); // nothing of it shows behind the dice
+    app_view();
+    if (env.note[0]) { rr(NOTEB, 74, 4, 220, 28, 14, 0, .75f); text(NOTE, env.note, SCR_W / 2, 18, F20_5, WHITE, 1, 1); }
+    find_changes();
+    if (dc.shown) {
+        rect_t r[2 * MAX_DICE + 1];
+        dice_set_t seen = dice_seen();
+        int k = dice_frame(&seen, dc.size, dc.size ? dc.turn : fmod(ms, 1e6), r);
+        for (int i = 0; i < k; i++) add((rect_t){ (r[i].x0 + dc.x) & ~7, r[i].y0 + dc.y, (r[i].x1 + dc.x + 7) & ~7, r[i].y1 + dc.y }); // the tray is drawn eight pixels at a time
+    }
+    find_lens();
+    bool same = has_lens && had_lens && !memcmp(&lens, &last_lens, sizeof lens) && light_x == was_lx && light_y == was_ly;
+    if (had_lens && !same) add(last_lens.b);
+    if (has_lens && !same) add(lens.b);
+    if (redraw_all) { nd = 0; add((rect_t){ 0, 0, SCR_W, SCR_H }); redraw_all = false; }
+    bool lens_drawn = has_lens && !same;
+    if (has_lens && same) for (int i = 0; i < nd; i++) if (touch(dirty[i], lens_box(&lens))) { add(lens.b); lens_drawn = true; break; }
+    had_lens = has_lens; last_lens = lens;
+    was_lx = light_x; was_ly = light_y;
+
+    int n = 0;
+    for (int i = 0; i < count[cur]; i++) ops[n++] = list[cur][i].op;
+    if (nd) for (int i = 0; i < n; i++) if (ops[i].type == OP_GLASS) frost_need(&scene, frost_key(&ops[i]));
+    frame = (frame_t){ .rects = dirty, .ops = ops, .lens = lens_drawn ? &lens : 0, .nrects = nd, .nops = n, .lx = light_x, .ly = light_y };
+    return &frame;
+}
+
+// While nothing much is drawn: pictures for what is on screen first, then for what a touch may bring.
+void ui_prefetch(bool (*more)(void))
+{
+    if (bake_some(&scene, &frame, more) || !more()) return;
+    int app = st.app >= 0 ? st.app : F.down ? F.icon : -1;
+    if (app == DICE || (app < 0 && !F.down && !moving && !spread_.on && st.now - dc.rest > 1200)) { // the dice, while there is nothing else to do
+        dice_set_t seen = dice_seen();
+        if (!dc.lent) { dc.lent = true; dice_pool(frost_lend(&scene, SMOKE)); }
+        if (app != DICE) dice_use(&dice);
+        if ((app != DICE || !moving) && dice_bake(&seen)) return;
+        app = -1;
+    }
+    uint32_t key = app < 0 ? SMOKE : (uint32_t)APP[app].a << 24 | RGB(APP[app].r, APP[app].g, APP[app].b);
+    static const uint8_t R[3] = { 50, 38, 54 };
+    if (app < 0) { for (int i = 0; i < 3 && more(); i++) corner_need(&scene, SMOKE, R[i]); return; }
+    if (!spread_.on) frost_need(&scene, key);
+    for (int r = 56; r >= 24 && more(); r -= 4) corner_need(&scene, key, r);
+}
+
+/* ---------- start and settings ---------- */
+static void take_wall(int i)
+{
+    st.wall = i;
+    memcpy(wall_px, wallpaper(i, 0), SCR_W * SCR_H * 2);
+    memcpy(blur_px, wallpaper(i, 1), SCR_W * SCR_H * 2);
+    glass_wall_changed(&scene, true);
+    redraw_all = true;
+}
+bool ui_init(const void *assets, const void *dice, void *(*alloc)(size_t))
+{
+    flash = assets;
+    if (memcmp(flash, "GLA1", 4) || u32(flash + 4) != IMG_COUNT || u32(flash + 8) != DIGITS || u32(flash + 12) != FONTS) return false;
+    size_t n = u32(flash + 40); // pictures and digits are drawn often, so they move to faster memory
+    uint8_t *ram = alloc(n);
+    text_mem = alloc(TEXT_BYTES);
+    wall_px = alloc(SCR_W * SCR_H * 2);
+    blur_px = alloc(SCR_W * SCR_H * 2);
+    if (!ram || !text_mem || !wall_px || !blur_px) return false;
+    memcpy(ram, flash, n);
+    int most = 0;
+    for (int i = 0; i < IMG_COUNT + DIGITS; i++) {
+        const uint8_t *h = ram + 64 + i * 12, *p = (u32(h + 8) < n ? ram : flash) + u32(h + 8);
+        asset_t *a = &A[i];
+        memcpy(&a->w, h, 2);
+        memcpy(&a->h, h + 2, 2);
+        int px = a->w * a->h;
+        if (i < IMG_COUNT) { a->rgb = (const uint16_t *)p; a->a = p + u32(h + 4); continue; }
+        digit_oy[i - IMG_COUNT] = u32(h + 4);
+        a->a = p; a->nx = (const int8_t *)p + px; a->ny = a->nx + px;
+        most = MAX(most, px);
+    }
+    for (int i = 0; i < FONTS; i++) {
+        const uint8_t *h = flash + 64 + (IMG_COUNT + DIGITS) * 12 + i * 20;
+        uint16_t height;
+        memcpy(&height, h + 2, 2);
+        font[i] = (font_t){ (const glyph_t *)(flash + u32(h + 8)), (const kern_t *)(flash + u32(h + 16)), (int)u32(h + 4), (int)u32(h + 12), height, flash };
+    }
+    const uint8_t *d = dice;
+    if (memcmp(d, "DIC2", 4) || u32(d + 4) != DICE_FONTS || u32(d + 8) != DICE_IMGS) return false;
+    for (int i = 0; i < DICE_FONTS; i++) {
+        const uint8_t *h = d + 16 + i * 20;
+        font[FONTS + i] = (font_t){ (const glyph_t *)(d + u32(h + 8)), (const kern_t *)(d + u32(h + 16)), (int)u32(h + 4), (int)u32(h + 12), (int)u32(h), d };
+    }
+    for (int i = 0; i < DICE_IMGS; i++) {
+        const uint8_t *h = d + 16 + DICE_FONTS * 20 + i * 8;
+        A[FIRST_DICE + i] = (asset_t){ h[0], h[2], 0, d + u32(h + 4), 0, 0 };
+    }
+    if (!dice_init(dice, alloc)) return false;
+    scene.dice = dice_draw;
+    if (!glass_pools(&scene, most, alloc)) return false;
+    scene.wall = wall_px; scene.blur = blur_px; scene.assets = A;
+    G.cx1 = SCR_W; G.cy1 = SCR_H;
+    glass_init();
+    springs_init();
+    take_wall(0);
+    return true;
+}
+void ui_load(const settings_t *s)
+{
+    st.on = s->wifi | s->bt << 1 | s->bell << 2; st.lamps = s->lamps; st.bri = s->brightness / 100.f; st.vol = s->volume / 100.f;
+    dice_set_t d = s->dice;
+    bool kind = false;
+    for (int i = 0; i < 7; i++) kind |= d.sides == KIND[i];
+    if (kind && d.theme < DICE_THEMES && d.count && d.count <= MAX_DICE && d.body < DICE_BODIES && d.ink < DICE_INKS && d.letters < DICE_LETTERS) dice = d;
+    springs_init();
+    if (s->wall < 3 && s->wall != st.wall) take_wall(s->wall);
+}
+settings_t ui_settings(void)
+{
+    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), dice };
+}
+void ui_open(int app) { st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests

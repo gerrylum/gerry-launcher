@@ -1,0 +1,99 @@
+# Wi-Fi, keyboard and town screens. P saves a picture without comparing. N: network state, networks, search state. W: code, day, temperature. C: no town.
+F 80
+T 8
+F 90
+P settings
+D 100 384
+U
+N 3 7 0
+F 90
+P wifi
+D 100 200
+U
+F 60
+P keys
+D 40 190
+F 4
+P key_down
+M 122 310 200
+F 2
+P key_slide
+U
+F 40
+D 30 316
+U
+F 4
+D 60 250
+U
+D 30 382
+U
+F 4
+P symbols
+D 60 190
+U
+D 60 190
+U
+D 60 190
+U
+D 60 190
+U
+D 60 190
+U
+D 60 190
+U
+F 4
+D 30 382
+U
+F 40
+P ready
+D 310 382
+U
+N 2 7 0
+F 40
+P joining
+N 4 7 0
+F 40
+P badpass
+N 3 7 0
+F 40
+P joined
+C
+F 20
+P newtown
+D 184 240
+U
+F 40
+D 90 190
+U
+D 40 190
+U
+D 90 190
+U
+F 30
+P town_keys
+D 310 382
+U
+F 10
+P searching
+N 3 7 2
+F 40
+P towns
+D 100 100
+U
+F 40
+P need
+W 73 0 -3.4
+F 40
+P snow
+W 2 1 18
+W 95 1 24
+F 30
+P storm
+D 184 440
+M 184 160 200
+U
+F 120
+P card
+W 0 0 -20
+F 20
+P card_moon

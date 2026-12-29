@@ -1,0 +1,135 @@
+# The dice app: each P saves a picture
+F 100
+D 184 430
+M 184 150 200
+U
+F 70
+P sheet
+U
+D 76 56
+F 4
+U
+F 8
+P open1
+F 6
+P open2
+F 80
+P roll
+D 184 160
+F 3
+U
+F 20
+P air
+F 300
+P landed
+D 293 380
+F 3
+P lens
+U
+F 30
+P looks
+D 314 115
+F 3
+U
+F 30
+P looks2
+D 314 115
+F 3
+U
+F 20
+D 314 115
+F 3
+U
+F 20
+D 314 115
+F 3
+U
+F 20
+D 314 115
+F 3
+U
+F 20
+D 314 115
+F 3
+U
+F 30
+P looks7
+D 238 380
+F 3
+U
+F 30
+D 70 266
+F 3
+U
+F 20
+D 184 266
+F 3
+U
+F 20
+P own
+D 238 380
+F 3
+U
+F 30
+D 75 380
+F 3
+U
+F 30
+P count
+D 141 160
+F 3
+U
+D 298 270
+F 3
+U
+D 298 270
+F 3
+U
+D 298 270
+F 3
+U
+D 298 270
+F 3
+U
+F 30
+P count6
+D 184 380
+F 3
+U
+F 30
+P six
+D 100 100
+M 250 200 100
+M 100 100 100
+M 250 200 100
+P shaken
+U
+F 500
+P six2
+D 75 380
+F 3
+U
+F 30
+D 269 160
+F 3
+U
+F 30
+P percent
+D 184 380
+F 3
+U
+F 30
+P hundred
+D 184 160
+F 3
+U
+F 30
+P tumble
+F 400
+P ones
+D 184 430
+M 184 200 150
+P leave
+U
+F 90
+P home

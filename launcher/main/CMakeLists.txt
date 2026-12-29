@@ -1,0 +1,8 @@
+idf_component_register(SRCS "main.c" "board.c" "panel.c" "ui.c" "dice.c" "glass.c" "weather.c" "net.c" "radio.c" "sound.c" "speaker.c" INCLUDE_DIRS "."
+    PRIV_REQUIRES esp_driver_spi esp_driver_i2c esp_driver_gpio esp_driver_i2s esp_timer esp_psram nvs_flash esp_wifi esp_netif esp_event esp_http_client mbedtls lwip
+    EMBED_FILES "assets.bin" "dice.bin")
+# The clock starts from the build time if the board's clock was never set. Hours from UTC:
+set(UTC_OFFSET -6 CACHE STRING "Local time zone, hours from UTC")
+string(TIMESTAMP BUILD_UTC "%s" UTC)
+math(EXPR BUILD_LOCAL "${BUILD_UTC} + ${UTC_OFFSET} * 3600")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE BUILD_TIME=${BUILD_LOCAL} UTC_OFFSET=${UTC_OFFSET})

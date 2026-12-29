@@ -1,0 +1,155 @@
+// PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
+// that redrawing only what changed gives the same picture as redrawing everything.
+// cc -o test tools/test.c main/ui.c main/dice.c main/weather.c main/glass.c -Imain -lm && ./test main/assets.bin tools/script.txt <shots dir>
+#include "ui.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static uint16_t fb[SCR_W * SCR_H], full[SCR_W * SCR_H], buf[7360], lens_px[40000];
+static tint_t tint;
+static size_t used;
+static void *grab(size_t n) { used += n; return aligned_alloc(64, (n + 63) & ~(size_t)63); }
+static bool yes(void) { return true; }
+static int most_rects, most_ops;
+static void paint(const frame_t *f, uint16_t *out)
+{
+    static rect_t cuts[96];
+    const rect_t *rs = f->rects;
+    int n = f->nrects;
+    if (!n) return;
+    if (f->lens) {
+        rect_t b = lens_box(f->lens);
+        strip_t s = { lens_px, b.x1 - b.x0, b };
+        if (s.stride * (b.y1 - b.y0) > 40000) { puts("lens too big"); exit(1); }
+        compose(ui_scene(), f, &s, &tint);
+        n = cut_lens(f, cuts, 96); rs = cuts;
+    }
+    if (n > most_rects) most_rects = n;
+    if (f->nops > most_ops) most_ops = f->nops;
+    for (int i = 0; i < n; i++) {
+        rect_t r = rs[i];
+        int w = r.x1 - r.x0, h = (7360 / w) & ~1;
+        if ((r.x0 | r.y0 | r.x1 | r.y1) & 1) { puts("odd window"); exit(1); }
+        for (int y = r.y0; y < r.y1; y += h) {
+            strip_t s = { buf, w, { r.x0, y, r.x1, y + h < r.y1 ? y + h : r.y1 } };
+            if (f->lens && !i) draw_lens(f, lens_px, &s); else compose(ui_scene(), f, &s, &tint);
+            for (int q = s.r.y0; q < s.r.y1; q++) memcpy(out + q * SCR_W + r.x0, buf + (q - s.r.y0) * w, w * 2);
+        }
+    }
+}
+static double ms = 1e6;
+static int bake_every = 1, frames, stale;
+static void step(void)
+{
+    ms += 1000 / 60.;
+    paint(ui_frame(1 / 60.f, ms), fb);
+    if (++frames % bake_every == 0) ui_prefetch(yes);
+}
+static void ppm(const char *path)
+{
+    static uint8_t o[SCR_W * SCR_H * 3];
+    for (int k = 0; k < SCR_W * SCR_H; k++) { int q = fb[k]; o[k * 3] = (q >> 11) * 255 / 31; o[k * 3 + 1] = (q >> 5 & 63) * 255 / 63; o[k * 3 + 2] = (q & 31) * 255 / 31; }
+    FILE *r = fopen(path, "wb"); fprintf(r, "P6 %d %d 255\n", SCR_W, SCR_H); fwrite(o, 1, sizeof o, r); fclose(r);
+}
+static int left;
+static bool few(void) { return left-- > 0; }
+void ui_open(int);
+static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the picture must never go stale
+{
+    int bad = 0, shot = 0;
+    srand(seed);
+    for (int i = 0; i < 700; i++) {
+        float x = rand() % SCR_W, y = rand() % SCR_H, tx = rand() % SCR_W, ty = rand() % SCR_H;
+        int kind = rand() % 10, hold = kind == 0 ? 40 : 1 + rand() % 14;
+        if (kind < 5) tx = x, ty = y;
+        if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
+        if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
+        if (rand() % 12 == 0) ui_open((int[]){ 8, 1, 9, 9 }[rand() % 4]);
+        ui_down(x, y, ms);
+        for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
+        if (rand() % 20) ui_up();
+        if (rand() % 6 == 0) { env.light[0] = (rand() % 21 - 10) / 10.f; env.light[1] = (rand() % 21 - 10) / 10.f; env.tilt[0] = env.light[0]; }
+        if (rand() % 6 == 0) { env.min = rand() % 60; env.hour = rand() % 24; env.battery = rand() % 101 - 1; }
+        for (int k = rand() % 60; k-- > 0;) { left = rand() % 3; ms += 1000 / 60.; paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
+        paint(ui_frame(0, ms), fb); // lifting the finger changes the lens at once
+        memcpy(full, fb, sizeof fb);
+        ui_redraw(); paint(ui_frame(0, ms), full);
+        long d = 0;
+        for (int k = 0; k < SCR_W * SCR_H; k++) { int a = full[k], b = fb[k]; d += abs((a >> 11) - (b >> 11)) > 3 || abs((a >> 5 & 63) - (b >> 5 & 63)) > 6 || abs((a & 31) - (b & 31)) > 3; }
+        if (d > 3) { printf("step %d: %ld stale pixels\n", i, d); bad++; if (shot < 3) { char p[300]; snprintf(p, 300, "%s/bad%d.ppm", dir, shot++); ppm(p); memcpy(fb, full, sizeof fb); snprintf(p, 300, "%s/good%d.ppm", dir, shot - 1); ppm(p); } }
+        memcpy(fb, full, sizeof fb);
+        ui_up();
+    }
+    printf("fuzz %d: %d of 700 stale, at most %d areas, %d operations\n", seed, bad, most_rects, most_ops);
+    return bad;
+}
+int main(int c, char **v)
+{
+    FILE *f = fopen(v[1], "rb");
+    fseek(f, 0, 2); long n = ftell(f); rewind(f);
+    void *d = aligned_alloc(64, (n + 63) & ~63);
+    if (fread(d, 1, n, f) != (size_t)n) return 1;
+    fclose(f);
+    if (c > 4) bake_every = atoi(v[4]);
+    env = (env_t){ 2026, 12, 28, 21, 8, 1798492080, 78, false, { 0, 0 }, { 0, 0 }, "" };
+    static const int T[HOURS] = { 180, 190, 210, 200, 170, 150 };
+    place = (town_t){ "Lisbon", "Lisbon, Portugal", 38.7f, -9.1f, false };
+    net = (net_t){ .state = NET_ON, .ssid = "Home", .has_weather = true, .weather = { 18, 21, 12, 14, 2, true, .hours = HOURS } };
+    for (int i = 0; i < HOURS; i++) { net.weather.hour[i] = 15 + i; net.weather.tenths[i] = T[i]; }
+    char dp[300];
+    snprintf(dp, sizeof dp, "%.*sdice.bin", (int)strlen(v[1]) - 10, v[1]);
+    f = fopen(dp, "rb");
+    fseek(f, 0, 2); n = ftell(f); rewind(f);
+    void *dd = aligned_alloc(64, (n + 63) & ~63);
+    if (fread(dd, 1, n, f) != (size_t)n) return 1;
+    fclose(f);
+    if (!ui_init(d, dd, grab)) return puts("bad assets"), 1;
+    printf("memory %zu KB\n", used >> 10);
+    if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
+    f = fopen(v[2], "r");
+    char line[80], cmd; float a[3], x = 0, y = 0; int bad = 0; char path0[300];
+    static const char *const AP[7] = { "Home", "Attic 2G", "Café Wi-Fi", "A rather long network name 12345", "Guests", "Printer", "Next door" };
+    for (int i = 0; i < 7; i++) { strcpy(net.ap[i].ssid, AP[i]); net.ap[i].rssi = -45 - i * 8; net.ap[i].open = i == 2 || i == 4; }
+    net.town[0] = (town_t){ "Chicago", "Illinois, United States", 41.85f, -87.65f, true }; net.town[1] = (town_t){ "Chicago Heights", "Illinois, United States", 41.5f, -87.6f, true }; net.ntowns = 2;
+    while (fgets(line, sizeof line, f)) {
+        a[0] = a[1] = a[2] = 0;
+        if (sscanf(line, "%c %f %f %f", &cmd, a, a + 1, a + 2) < 1) continue;
+        if (cmd == 'F') for (int i = 0; i < a[0]; i++) step();
+        if (cmd == 'D') ui_down(x = a[0], y = a[1], ms);
+        if (cmd == 'U') ui_up();
+        if (cmd == 'L') { env.tilt[0] = env.light[0] = a[0]; env.tilt[1] = env.light[1] = a[1]; }
+        if (cmd == 'T') { extern void ui_open(int); ui_open((int)a[0]); }
+        if (cmd == 'M') { int k = (int)round(a[2] / 16.7); for (int i = 1; i <= k; i++) { ui_move(x + (a[0] - x) * i / k, y + (a[1] - y) * i / k, ms); step(); } x = a[0]; y = a[1]; }
+        if (cmd == 'N') { net.state = (int)a[0]; net.naps = (int)a[1]; net.find = (int)a[2]; net.scanning = false; net.ntowns = net.find == FIND_DONE ? 2 : 0; }
+        if (cmd == 'C') { place.name[0] = 0; net.has_weather = false; }
+        if (cmd == 'W') { net.has_weather = true; net.weather.code = (int)a[0]; net.weather.day = a[1] > 0; net.weather.temp = a[2]; }
+        if (cmd == 'P') { char n[80]; sscanf(line, "P %79s", n); snprintf(path0, sizeof path0, "%s/%s.ppm", v[3], n); ppm(path0); }
+        if (cmd != 'S') continue;
+        char name[40], path[300];
+        sscanf(line, "S %39s", name);
+        snprintf(path, sizeof path, "%s/%s.rgba", v[3], name);
+        static uint8_t want[SCR_W * SCR_H * 4], got[SCR_W * SCR_H * 3];
+        FILE *r = fopen(path, "rb");
+        if (!r || fread(want, 1, sizeof want, r) != sizeof want) return printf("no %s\n", path), 1;
+        fclose(r);
+        double e = 0; long big = 0;
+        for (int k = 0; k < SCR_W * SCR_H; k++) {
+            int q = fb[k], C[3] = { (q >> 11) * 255 / 31, (q >> 5 & 63) * 255 / 63, (q & 31) * 255 / 31 }, m = 0;
+            for (int j = 0; j < 3; j++) { int z = abs(C[j] - want[k * 4 + j]); e += z; if (z > m) m = z; got[k * 3 + j] = C[j]; }
+            big += m > 48;
+        }
+        // the whole screen again, with nothing carried over
+        ui_redraw(); memcpy(full, fb, sizeof fb);
+        paint(ui_frame(0, ms), full);
+        long diff = 0; for (int k = 0; k < SCR_W * SCR_H; k++) { int a = full[k], b = fb[k]; diff += abs((a >> 11) - (b >> 11)) > 2 || abs((a >> 5 & 63) - (b >> 5 & 63)) > 4 || abs((a & 31) - (b & 31)) > 2; } // stored edges may round differently
+        stale += diff != 0;
+        double p = big * 100. / (SCR_W * SCR_H);
+        printf("%-13s mean error %.2f, %.2f%% differ visibly, %ld stale pixels%s\n", name, e / sizeof got, p, diff, p > 1.5 || diff ? "  <<" : "");
+        bad += p > 1.5;
+        snprintf(path, sizeof path, "%s/%s.ppm", v[3], name);
+        r = fopen(path, "wb"); fprintf(r, "P6 %d %d 255\n", SCR_W, SCR_H); fwrite(got, 1, sizeof got, r); fclose(r);
+    }
+    printf("%d frames, at most %d areas and %d operations, %d shots differ, %d stale\n", frames, most_rects, most_ops, bad, stale);
+    return bad || stale;
+}

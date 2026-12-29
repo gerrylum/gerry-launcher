@@ -1,0 +1,158 @@
+# F frames | D x y | M x y ms (glide) | U | S name | T app | L tilt x y
+F 40
+S home
+D 300 262
+M 70 258 220
+S card_drag
+U
+F 8
+S card_glide
+F 60
+S card_music
+D 184 390
+M 188 230 140
+S sheet_mid
+M 190 120 100
+U
+F 5
+S sheet_rise
+F 70
+S sheet
+D 60 140
+M 300 146 1000
+S lens
+U
+F 30
+D 184 100
+M 184 380 240
+S sheet_down
+U
+F 70
+D 184 30
+M 180 290 240
+S controls_mid
+U
+F 60
+D 178 60
+F 6
+U
+F 60
+S controls
+D 60 172
+M 240 172 300
+U
+F 10
+S slider
+D 184 280
+M 184 60 200
+U
+F 80
+S home2
+D 184 388
+F 5
+S press
+U
+F 9
+S open
+F 70
+S weather
+D 184 430
+M 184 170 260
+S leave
+U
+F 90
+S home3
+T 0
+F 90
+S music
+D 184 430
+M 184 170 200
+U
+F 90
+T 2
+F 90
+S timer
+D 184 216
+F 4
+U
+F 130
+S timer_on
+D 10 200
+M 200 205 200
+U
+F 90
+T 3
+F 14
+S activity_mid
+F 90
+S activity
+D 184 430
+M 184 170 200
+U
+F 90
+T 4
+F 90
+D 100 140
+F 4
+U
+F 60
+S lights
+D 184 430
+M 184 170 200
+U
+F 90
+T 5
+F 60
+S voice
+D 184 346
+F 3
+U
+F 40
+S voice_rec
+D 184 346
+F 3
+U
+F 3
+D 184 430
+M 184 170 200
+U
+F 90
+T 6
+F 90
+S calendar
+D 184 430
+M 184 170 200
+U
+F 90
+T 7
+L 0.3 -0.4
+F 200
+S level
+L 0 0
+D 184 430
+M 184 170 200
+U
+F 200
+D 90 262
+M 320 258 200
+U
+F 80
+S card_weather
+D 184 150
+F 45
+S spread
+U
+F 80
+S lagoon
+D 300 262
+M 70 258 220
+U
+F 60
+D 300 262
+M 70 258 220
+U
+F 70
+S card_steps
+L 0.5 0.2
+F 10
+S tilt
