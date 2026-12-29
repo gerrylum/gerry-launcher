@@ -12,41 +12,55 @@ D 100 200
 U
 F 60
 P keys
-D 40 190
-F 4
+D 60 214
+F 20
 P key_down
-M 122 310 200
-F 2
+M 170 308 200
+F 20
 P key_slide
 U
 F 40
-D 30 316
+P key_typed
+D 344 370
+F 3
+M 130 310 200
+F 12
+P key_symbol
 U
-F 4
-D 60 250
+F 40
+D 24 370
 U
-D 30 382
+F 2
+D 24 370
 U
-F 4
+F 40
+P key_caps
+D 344 370
+U
+F 40
 P symbols
-D 60 190
+D 24 182
 U
-D 60 190
+D 60 214
 U
-D 60 190
+D 95 182
 U
-D 60 190
+D 131 214
 U
-D 60 190
+D 166 182
 U
-D 60 190
+D 240 100
+U
+D 166 182
+U
+D 202 214
 U
 F 4
-D 30 382
+D 344 370
 U
 F 40
 P ready
-D 310 382
+D 313 100
 U
 N 2 7 0
 F 40
@@ -63,15 +77,15 @@ P newtown
 D 184 240
 U
 F 40
-D 90 190
+D 24 182
 U
-D 40 190
+D 60 214
 U
-D 90 190
+D 95 182
 U
-F 30
+F 40
 P town_keys
-D 310 382
+D 313 100
 U
 F 10
 P searching

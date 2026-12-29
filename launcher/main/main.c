@@ -21,7 +21,7 @@
 #include "panel.h"
 #include "ui.h"
 
-extern const uint8_t assets_start[] asm("_binary_assets_bin_start");
+extern const uint8_t assets_start[] asm("_binary_assets_bin_start"), keys_start[] asm("_binary_keys_bin_start");
 #define LENS_PX 28000
 #define MAX_STRIPS 192
 #define MAX_CUTS 96
@@ -322,7 +322,7 @@ void app_main(void)
     bool ok = true;
     for (int i = 0; i < NBUF; i++) ok = (buf[i] = heap_caps_aligned_alloc(64, STRIP_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)) && ok;
     lens_buf = heap_caps_aligned_alloc(64, LENS_PX * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ok || !lens_buf || !ui_init(assets_start, psram)) stop("Out of memory");
+    if (!ok || !lens_buf || !ui_init(assets_start, keys_start, psram)) stop("Out of memory");
     ui_set_clock = clock_changed;
     ui_net = ask_net;
     settings_load();

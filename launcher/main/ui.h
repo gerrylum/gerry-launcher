@@ -19,7 +19,7 @@ extern env_t env;
 extern net_t net;          // set by the network code
 extern town_t place;       // the chosen town, kept over a restart by main.c
 extern bool ui_fahrenheit;
-bool ui_init(const void *assets, void *(*alloc)(size_t)); // assets.bin, readable for good
+bool ui_init(const void *assets, const void *letters, void *(*alloc)(size_t)); // assets.bin and keys.bin, readable for good
 scene_t *ui_scene(void);
 void ui_load(const settings_t *s);
 settings_t ui_settings(void);

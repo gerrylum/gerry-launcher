@@ -99,6 +99,7 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (kind < 5) tx = x, ty = y;
         if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
         if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
+        if (rand() % 12 == 0) { extern void ui_keys(bool); ui_open(8); ui_keys(rand() % 2); }
         if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 9 }[rand() % 4]; if (a < 9 || card.n) ui_open(a); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
@@ -126,13 +127,18 @@ int main(int c, char **v)
     void *d = aligned_alloc(64, (n + 63) & ~63);
     if (fread(d, 1, n, f) != (size_t)n) return 1;
     fclose(f);
+    static uint8_t letters[600000];
+    char near[300];
+    snprintf(near, sizeof near, "%.*skeys.bin", (int)(strrchr(v[1], '/') ? strrchr(v[1], '/') - v[1] + 1 : 0), v[1]); // beside assets.bin
+    if (!(f = fopen(near, "rb")) || !fread(letters, 1, sizeof letters, f)) return puts("no keys.bin"), 1;
+    fclose(f);
     if (c > 4) bake_every = atoi(v[4]);
     env = (env_t){ 2026, 12, 28, 21, 8, 1798492080, 78, false, { 0, 0 }, { 0, 0 }, "" };
     static const int T[HOURS] = { 180, 190, 210, 200, 170, 150 };
     place = (town_t){ "Lisbon", "Lisbon, Portugal", 38.7f, -9.1f, false };
     net = (net_t){ .state = NET_ON, .ssid = "Home", .has_weather = true, .weather = { 18, 21, 12, 14, 2, true, .hours = HOURS } };
     for (int i = 0; i < HOURS; i++) { net.weather.hour[i] = 15 + i; net.weather.tenths[i] = T[i]; }
-    if (!ui_init(d, grab)) return puts("bad assets"), 1;
+    if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
     card_in();
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
