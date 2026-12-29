@@ -392,7 +392,10 @@ void app_main(void)
     ui_net = ask_net;
     ui_system = on_system;
     ui_clear = forget_app;
-    env.version = atoi(esp_app_get_description()->version);
+    const char *v = esp_app_get_description()->version; // "9 1.0.0", see CMakeLists.txt
+    env.version = atoi(v);
+    v = strchr(v, ' ') ? strchr(v, ' ') + 1 : v;
+    strlcpy(env.name, v, sizeof env.name);
     settings_load();
     speaker_init(psram);
     online_start();

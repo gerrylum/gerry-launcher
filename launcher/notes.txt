@@ -1,3 +1,1 @@
-Settings scroll and hold a lot more
-Launchers install over Wi-Fi
-Raise the board to wake it
+Versions start over at 1.0.0

@@ -105,7 +105,7 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
         if (rand() % 12 == 0) { extern void ui_keys(bool); ui_open(8); ui_keys(rand() % 2); }
         if (rand() % 6 == 0) { extern void ui_page(int); ui_page(7 + rand() % 9); }
-        if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 7 + rand() % 3, .note = { "One", "Two" } }, .why = "Why" };
+        if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 8 + rand() % 3, .name = "1.1.0", .note = { "One", "Two" } }, .why = "Why" };
         if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 9 }[rand() % 4]; if (a < 9 || card.n) ui_open(a); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
@@ -139,7 +139,7 @@ int main(int c, char **v)
     if (!(f = fopen(near, "rb")) || !fread(letters, 1, sizeof letters, f)) return puts("no keys.bin"), 1;
     fclose(f);
     if (c > 4) bake_every = atoi(v[4]);
-    env = (env_t){ 2026, 12, 28, 21, 8, 1798492080, 78, false, { 0, 0 }, { 0, 0 }, "", 8, true, false, 21400 };
+    env = (env_t){ 2026, 12, 28, 21, 8, 1798492080, 78, false, { 0, 0 }, { 0, 0 }, "", 9, "1.0.0", true, false, 21400 };
     static const int T[HOURS] = { 180, 190, 210, 200, 170, 150 };
     place = (town_t){ "Lisbon", "Lisbon, Portugal", 38.7f, -9.1f, false };
     net = (net_t){ .state = NET_ON, .ssid = "Home", .has_weather = true, .weather = { 18, 21, 12, 14, 2, true, .hours = HOURS } };
@@ -164,7 +164,7 @@ int main(int c, char **v)
         if (cmd == 'M') { int k = (int)round(a[2] / 16.7); for (int i = 1; i <= k; i++) { ui_move(x + (a[0] - x) * i / k, y + (a[1] - y) * i / k, ms); step(); } x = a[0]; y = a[1]; }
         if (cmd == 'N') { net.state = (int)a[0]; net.naps = (int)a[1]; net.find = (int)a[2]; net.scanning = false; net.ntowns = net.find == FIND_DONE ? 2 : 0; }
         if (cmd == 'G') { extern void ui_page(int); ui_page((int)a[0]); }
-        if (cmd == 'V') { net.update = (update_t){ .state = (int)a[0], .percent = (int)a[1], .release = { .version = (int)a[2], .note = { "Settings scroll, with more to choose", "New launchers install over Wi-Fi" } }, .why = "The download broke off." }; }
+        if (cmd == 'V') { net.update = (update_t){ .state = (int)a[0], .percent = (int)a[1], .release = { .version = (int)a[2] + 1, .name = "1.1.0", .note = { "Settings scroll, with more to choose", "New launchers install over Wi-Fi" } }, .why = "The download broke off." }; }
         if (cmd == 'C') { place.name[0] = 0; net.has_weather = false; }
         if (cmd == 'W') { net.has_weather = true; net.weather.code = (int)a[0]; net.weather.day = a[1] > 0; net.weather.temp = a[2]; }
         if (cmd == 'P') { char n[80]; sscanf(line, "P %79s", n); snprintf(path0, sizeof path0, "%s/%s.ppm", v[3], n); ppm(path0); }

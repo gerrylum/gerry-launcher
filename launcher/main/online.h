@@ -12,7 +12,8 @@ typedef struct { char ssid[33]; int8_t rssi; bool open; } ap_t;
 typedef struct { char name[30], area[36]; float lat, lon; bool fahrenheit; } town_t; // name "" is no town
 typedef struct { float temp, high, low, wind; int code; bool day; int hour[HOURS], tenths[HOURS], hours; } weather_t; // degrees C (the hours in tenths), km/h, WMO weather code
 #define NOTES 4
-typedef struct { int version; uint32_t size; uint8_t sha[32]; char note[NOTES][40]; } release_t; // a launcher on GitHub
+#define VERSION_NAME 12
+typedef struct { int version; char name[VERSION_NAME]; uint32_t size; uint8_t sha[32]; char note[NOTES][40]; } release_t; // a launcher on GitHub. version: the build number, which decides what is newer. name: what people see, like 1.0.0
 enum { UP_NONE, UP_LOOKING, UP_LATEST, UP_FOUND, UP_LOADING, UP_READY, UP_FAILED }; // ready: installed, starts with the next restart
 typedef struct { int state, percent; release_t release; const char *why; } update_t; // release.version is 0 while none is known
 typedef struct {

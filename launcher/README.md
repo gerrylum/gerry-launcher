@@ -1,12 +1,12 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-Version 8: Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since version 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Version 1.0.0, which follows launcher 8: the numbering started over with it. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
-From version 8 on, new launchers come over Wi-Fi: Settings, Updates. Version 8 itself needs the cable once, because it divides the flash memory differently.
+From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 shows 1.0.0 as "Version 9", its build number. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
 
-- Coming from version 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-8-start.bin 0x10000 glass-launcher-8-update.bin`. Both files are needed.
-- On any other board, or to start over: `write_flash 0x0 glass-launcher-8.bin`. This resets the saved settings, the Wi-Fi password included.
+- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.0.0-start.bin 0x10000 glass-launcher-1.0.0-update.bin`. Both files are needed.
+- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.0.0.bin`. This resets the saved settings, the Wi-Fi password included.
 
 If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Once a launcher was installed over Wi-Fi, only use the full file at 0x0 with the cable: the board may be running from the other half of its memory, and then the file at 0x10000 is not the one that starts.
 
@@ -41,9 +41,10 @@ Sample: music, steps, calendar, lights and voice recordings.
 
 ## Updates
 - The flash memory holds two launchers. A new one goes into the half that is not running, is checked against the SHA-256 in `launcher.txt` and against its own, and starts after a restart. If it crashes or loses power within its first 15 seconds, the board goes back to the one before.
+- Versions are major.minor.patch, like 1.0.0. Boards only compare the build number, which goes up by one with every release. Launcher 8 was number 8, and 1.0.0 is number 9.
 - What protects a download is the secure connection to GitHub. Releases are not signed separately, so whoever can publish a release in this repository can install software on the boards.
-- To publish one: raise the number in `version.txt`, change `notes.txt` (up to four lines of 39 plain letters, shown on the board) and merge into main. The workflow builds it and makes the release.
-- The launcher may be up to 8,128 KB. Version 8 has about 1 MB to spare.
+- To publish one: write the new version in `version.txt`, raise the number in `build.txt` by one, change `notes.txt` (up to four lines of 39 plain letters, shown on the board) and merge into main. The workflow builds it and makes the release.
+- The launcher may be up to 8,128 KB. It has about 1 MB to spare.
 
 ## Build
 ESP-IDF 5.5.1: `idf.py build`. The clock first starts from the build time at UTC-6; change `UTC_OFFSET` in `main/CMakeLists.txt` for another zone. `tools/assets.js` makes `main/assets.bin` from the browser mockup, and `tools/keys.js` makes `main/keys.bin`, the letters of the keyboard. Fonts are under the SIL Open Font License.
