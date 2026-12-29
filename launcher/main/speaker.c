@@ -93,11 +93,12 @@ static bool speech(int16_t *out) // adds the voice to what is played. False whil
 }
 static void listen(int *skip)
 {
-    static int16_t in[BLOCK];
+    static int16_t in[BLOCK * 2]; // left, right, left, ... the chip sends its one microphone on both
     static float low;
     size_t r;
     while (i2s_channel_read(ear, in, sizeof in, &r, 0) == ESP_OK && r) {
-        int n = r / 2;
+        int n = r / 4;
+        for (int i = 0; i < n; i++) in[i] = (in[2 * i] + in[2 * i + 1]) / 2;
         if (*skip > 0) { *skip -= n; low = 0; continue; }
         float sum = 0;
         for (int i = 0; i < n; i++) sum += (float)in[i] * in[i];
@@ -154,11 +155,13 @@ void speaker_init(void *(*alloc)(size_t))
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
         .gpio_cfg = { .mclk = PIN_MCLK, .bclk = PIN_BCLK, .ws = PIN_WS, .dout = PIN_OUT, .din = PIN_IN },
     };
+    i2s_std_config_t m = s; // the microphone in stereo: "mono" with the default of both slots gives every moment twice, so speech at half speed
+    m.slot_cfg = (i2s_std_slot_config_t)I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
     QueueHandle_t q = xQueueCreate(24, sizeof(knock_t));
     said.size = SAID; heard.size = HEARD;
     said.s = alloc(SAID * 2); heard.s = alloc(HEARD * 2);
     if (!q || !said.s || !heard.s || !board_codec_found() || i2s_new_channel(&c, &line, &ear) != ESP_OK || i2s_channel_init_std_mode(line, &s) != ESP_OK
-        || i2s_channel_init_std_mode(ear, &s) != ESP_OK || !sound_init(alloc)) { ESP_LOGW(TAG, "no sound"); return; }
+        || i2s_channel_init_std_mode(ear, &m) != ESP_OK || !sound_init(alloc)) { ESP_LOGW(TAG, "no sound"); return; }
     knocks = q;
     if (xTaskCreatePinnedToCore(player, "speaker", 3584, NULL, 12, NULL, 0) != pdPASS) knocks = 0;
 }
