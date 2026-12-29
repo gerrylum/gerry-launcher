@@ -1,11 +1,11 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-Version 5: the dice roller with sound and percentile dice, next to Wi-Fi, a clock that sets itself and real weather. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Version 6: apps from the memory card. Dice is the first one; it is no longer part of the launcher. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
-`python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-5.bin`
+`python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-6.bin`
 
-If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Installing at 0x0 resets the saved settings, the Wi-Fi password included. To keep them, install only the program: `write_flash 0x10000 glass-launcher-5-update.bin` (works over versions 2 to 4).
+If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Installing at 0x0 resets the saved settings, the Wi-Fi password included. To keep them, install only the program: `write_flash 0x10000 glass-launcher-6-update.bin` (works over versions 2 to 5).
 
 ## Use
 - The glass lens follows your finger.
@@ -18,7 +18,8 @@ If the port does not connect, hold BOOT while plugging in the USB cable, then tr
 - Settings has the wallpaper, brightness, Wi-Fi and the clock.
 - Keyboard: the key under your finger shows large above it. Slide to correct, lift to type. "Aa" once is one capital, twice is all capitals. Holding "Del" keeps deleting.
 - Weather: tap the temperature for °F or °C, and the town name to change the town.
-- Dice: tap to roll, or shake the board. Drag on the tray to push the dice around. The left button picks the kind (d4 to d20) and number (1 to 6) of dice, or Percentile: two ten-sided dice, one with 00 to 90 and one with 0 to 9, for 1 to 100 (00 and 0 is 100). The right button picks the look, with your own colours and lettering under Mine. The choice is saved. Every bounce makes a knock: the Sounds switch and the volume slider are in the controls (swipe down on the home screen).
+- Memory card: FAT32, 32 GB or less. Apps are single files in a folder named `apps`. Up to three show up, the first by file name on the home screen. A card may be put in or taken out at any time. Settings, Card says what is on it and what is wrong with files that do not show up.
+- Dice (on the card): tap to roll, or shake the board. Drag on the tray to push the dice around. The left button picks the kind (d4 to d20) and number (1 to 6) of dice, or Percentile: two ten-sided dice, one with 00 to 90 and one with 0 to 9, for 1 to 100 (00 and 0 is 100). The right button picks the look, with your own colours and lettering under Mine. The choice is saved. Every bounce makes a knock: the Sounds switch and the volume slider are in the controls (swipe down on the home screen).
 - The screen dims after 30 seconds without touch. It turns off after 2 minutes on battery or 10 minutes on USB. A touch or BOOT wakes it.
 
 ## Real and sample content
@@ -33,13 +34,13 @@ Sample: music, steps, calendar, lights, voice recordings, and the Bluetooth swit
 - With the screen off on battery, Wi-Fi is off as well.
 
 ## Build
-ESP-IDF 5.5.1: `idf.py build`. The clock first starts from the build time at UTC-6; change `UTC_OFFSET` in `main/CMakeLists.txt` for another zone. `tools/assets.js` makes `main/assets.bin` from the browser mockup, and `tools/dice_assets.js` makes `main/dice.bin`, the lettering on the dice. Fonts are under the SIL Open Font License.
+ESP-IDF 5.5.1: `idf.py build`. The clock first starts from the build time at UTC-6; change `UTC_OFFSET` in `main/CMakeLists.txt` for another zone. `tools/assets.js` makes `main/assets.bin` from the browser mockup. Fonts are under the SIL Open Font License.
 
 - `main/ui.c`: screens, gestures, animation, and finding what changed
 - `main/glass.c`: the renderer
-- `main/dice.c`: the dice, their physics and how they are drawn
+- `main/card.c`, `main/sdcard.c`, `main/package.c`: the memory card, and loading an app from it. `../sdk` has what an app needs to know
 - `main/sound.c`, `main/speaker.c`: the knocks of the dice, and the sound chip with its amplifier
 - `main/panel.c`, `main/board.c`: display driver, and the touch, motion, clock and power chips
 - `main/net.c`, `main/radio.c`, `main/weather.c`: the network task, the Wi-Fi radio, and reading the weather service's answers
 - `main/main.c`: two-core drawing, sensors and the main loop
-- `tools/test.c`: runs the launcher on a PC, compares it with the mockup (`script.txt`), goes through the Wi-Fi and town screens (`pages.txt`) or the dice (`dice.txt`), or tries random touches (`fuzz1`) and checks that partial redraws match full ones
+- `tools/test.c`: runs the launcher on a PC, compares it with the mockup (`script.txt`), goes through the Wi-Fi and town screens (`pages.txt`) or the dice (`../apps/dice/test.txt`), or tries random touches (`fuzz1`) and checks that partial redraws match full ones

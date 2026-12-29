@@ -1,5 +1,4 @@
-// Written by tools/dice_assets.js.
+// Written by dice_assets.js.
 #pragma once
 enum { DI_PREV, DI_NEXT, DI_CLOSE, DI_FEWER, DI_MORE, DI_FONT_SLAB, DI_FONT_ROMAN, DI_FONT_GOTHIC, DI_FONT_RUNE, DI_FONT_TECH, DI_FONT_UNCIAL, DICE_IMGS };
-enum { R26_5 = FONTS, R30_5, R32_7, R34_7, R44_7, R48_7, R60_7, ALL_FONTS };
-#define DICE_FONTS (ALL_FONTS - FONTS)
+enum { R26_5, R30_5, R32_7, R34_7, R44_7, R48_7, R60_7, DICE_FONTS };

@@ -2,8 +2,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 #include "assets.h"
-#include "dice_assets.h"
 #ifdef ESP_PLATFORM
 #include "esp_attr.h" // EXT_RAM_BSS_ATTR: big tables that are read now and then live in PSRAM, so Wi-Fi fits in internal memory
 #else
@@ -23,7 +23,9 @@ static int rnd(float v) { return (int)floorf(v + .5f); }
 #define INK 0x0C1016
 #define SMOKE 0x6B0A0D14u // tint strength, then colour
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
-enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_DICE = FIRST_TEXT + MAX_TEXT };
+enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_OWN = FIRST_TEXT + MAX_TEXT, MAX_OWN = 64, FIRST_ICON = FIRST_OWN + MAX_OWN, MAX_ASSETS = FIRST_ICON + MAX_SHELF * ICON_SIZES };
+enum { OWN_FONTS = 12, MAX_APPS = APPS + MAX_SHELF }; // apps from APPS on are on the memory card
+_Static_assert(FONTS == FONT_104_6 + 1 && F104_6 == FONT_104_6 && F50_6 == FONT_50_6 && F20_5 == FONT_20_5, "the names in app.h");
 #define TEXT_BYTES (320 * 1024)
 
 env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "" };
@@ -35,12 +37,10 @@ void (*ui_net)(int cmd, const char *a, const char *b);
 static void ask(int cmd, const char *a, const char *b) { if (ui_net) ui_net(cmd, a, b); }
 
 /* ---------- assets ---------- */
-typedef struct { uint8_t c, w, y0, h; uint32_t adv, bits[2]; } glyph_t;  // adv in 1/256 px; one bitmap at a whole and one at a half pixel
-typedef struct { uint8_t a, b; int16_t k; } kern_t;                      // k in 1/32 px
 typedef struct { const glyph_t *g; const kern_t *k; int n, nk, h; const uint8_t *from; } font_t;
 static const uint8_t *flash;
-EXT_RAM_BSS_ATTR static asset_t A[FIRST_DICE + DICE_IMGS];
-static font_t font[ALL_FONTS];
+EXT_RAM_BSS_ATTR static asset_t A[MAX_ASSETS];
+static font_t font[FONTS + OWN_FONTS];
 static uint8_t digit_oy[DIGITS];
 EXT_RAM_BSS_ATTR static struct { char s[44]; int font; } text_of[MAX_TEXT];
 static uint8_t *text_mem;
@@ -103,7 +103,7 @@ static int text_asset(const char *s, int fi)
 /* ---------- springs and state ---------- */
 typedef struct { float x, v, t, k, c; bool held; } spring_t;
 #define SPRING(x, k, c) { x, 0, x, k, c, false }
-static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, press[APPS], tog[3], lamp[4]; } S;
+static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, ready, press[MAX_APPS], tog[3], lamp[4]; } S;
 static struct {
     int app, wall;
     float bri, vol, song, timer_left, song_dt;
@@ -114,10 +114,25 @@ static struct {
     uint8_t on, lamps; // bits: wi-fi, bluetooth, sounds
 } st = { .app = -1, .bri = .8f, .vol = .55f, .song = 74, .timer_left = 272, .play = true, .on = 5, .lamps = 5 };
 static struct { bool on; int wall; float x, y, r; } spread_;
-enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_LOOKS, P_OWN, P_COUNT }; // the last three are the dice's
-#define DICE 9 // the app's number
-static dice_set_t dice = { 0, 6, 2, 0, 0, 0 };
-static struct { int peek, size, x, y; float turn, motion; bool shown, full, lent, rolling; double rest; } dc;
+enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD };
+// the apps on the card, and the one of them that is in memory
+EXT_RAM_BSS_ATTR static shelf_t shelf;
+enum { RUN_NONE, RUN_LOADING, RUN_PREPARING, RUN_READY, RUN_FAILED };
+static struct {
+    int app, state; // which one, counted like the launcher's own from APPS on
+    const app_t *a;
+    const char *why;
+    double since;
+    int fonts, pictures;
+    bool full, lent, moving, wake;  // full: it covers the whole screen. lent: it has the memory of the frosted pictures
+    double rest;
+    struct { bool shown; int tag, x, y, w, h; } canvas;
+    rect_t panel;                   // the opening app's edges
+    knock_t knock[16];
+    int nknocks;
+} run = { .app = -1 };
+static bool moving;
+static struct { char id[16]; uint8_t data[APP_SAVED]; int n; bool dirty; double since; } keep;
 enum { SH_OFF, SH_ONCE, SH_LOCK };
 static struct { char text[65]; int n, shift, symbols, key; bool town, repeated; double since; } kb = { .key = -1 };
 static bool redraw_all;
@@ -126,8 +141,9 @@ static void springs_init(void)
 {
     S.sheet = (spring_t)SPRING(0, 230, 23); S.ctl = (spring_t)SPRING(0, 250, 24); S.card = (spring_t)SPRING(1, 300, 29);
     S.app = (spring_t)SPRING(0, 210, 25); S.lens = (spring_t)SPRING(0, 420, 24);
+    S.ready = (spring_t)SPRING(0, 260, 32);
     S.bubx = S.buby = (spring_t)SPRING(0, 90, 9);
-    for (int i = 0; i < APPS; i++) S.press[i] = (spring_t)SPRING(1, 520, 20);
+    for (int i = 0; i < MAX_APPS; i++) S.press[i] = (spring_t)SPRING(1, 520, 20);
     for (int i = 0; i < 3; i++) S.tog[i] = (spring_t)SPRING(st.on >> i & 1, 300, 24);
     for (int i = 0; i < 4; i++) S.lamp[i] = (spring_t)SPRING(st.lamps >> i & 1, 300, 24);
 }
@@ -149,9 +165,9 @@ static bool step(float dt)
 }
 
 /* ---------- display list ---------- */
-enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + 10, CTL = IL0 + 10, BR, VO = BR + 3, SB = VO + 3,
-       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, STEPS, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + 140 };
-_Static_assert(V0_END < 256, "ids are bytes");
+enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + MAX_APPS, CTL = IL0 + MAX_APPS, BR, VO = BR + 3, SB = VO + 3,
+       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, STEPS, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
+_Static_assert(V0_END <= 256, "ids are bytes");
 #define MAX_ITEMS 200
 typedef struct { op_t op; uint8_t id; } item_t;
 EXT_RAM_BSS_ATTR static item_t list[2][MAX_ITEMS];
@@ -236,7 +252,7 @@ static void mask(int id, int img, float cx, float cy, uint32_t c, float al)
 static void app_icon(int id, int app, float cx, float cy, float w, float al)
 {
     int size = MAX(0, MIN(19, rnd(w / 2) - 20));
-    image(id, app * 20 + size, cx, cy, al);
+    image(id, (app < APPS ? app * 20 : FIRST_ICON + (app - APPS) * ICON_SIZES) + size, cx, cy, al);
 }
 static void digit(int id, int d, float x, float y)
 {
@@ -251,7 +267,7 @@ static void digit(int id, int d, float x, float y)
 
 /* ---------- things to touch ---------- */
 enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_TIMER, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
-       H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_TRAY, H_DICE };
+       H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG };
 typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t hits_[48];
 static int nhits;
@@ -259,7 +275,7 @@ static void hit(float x, float y, float w, float h, int kind, int i)
 {
     if (nhits < LEN(hits_)) hits_[nhits++] = (hit_t){ x + G.x, y + G.y, w, h, kind, i, G.x };
 }
-static bool quiet(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_TRAY; } // no lens over these
+static bool quiet(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_OWN_DRAG; } // no lens over these
 static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK; }
 
 /* ---------- screens ---------- */
@@ -270,8 +286,24 @@ static const struct { float f; uint32_t c; } RING[3] = { { .82f, RGB(255, 84, 11
 static int weekday(int y, int m, int d) { static const int8_t t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }; y -= m < 3; return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7; }
 static int days_in(int y, int m) { return m == 2 ? 28 + ((y % 4 == 0 && y % 100) || y % 400 == 0) : 30 + ((m + (m > 7)) & 1); }
 static float time_left(void) { return st.timer_on ? MAX(0, (float)((st.timer_end - st.now) / 1000)) : st.timer_left; }
-static const uint8_t SLOT[APPS] = { 3, 1, 2, 4, 5, 6, 7, 8, 9, 0 }; // place of each app in the sheet; the first three are on the home screen
-static float icon_y(int i, float p) { return mix(388, 56, p) + SLOT[i] / 3 * mix(138, 104, p); }
+static uint8_t slot[MAX_APPS]; // place of each app in the sheet; the first three are on the home screen
+static int napps(void) { return APPS + shelf.n; }
+static const char *app_name(int i) { return i < APPS ? APP[i].name : shelf.app[i - APPS].name; }
+static uint32_t app_tint(int i)
+{
+    if (i < APPS) return (uint32_t)APP[i].a << 24 | RGB(APP[i].r, APP[i].g, APP[i].b);
+    const uint8_t *t = shelf.app[i - APPS].tint;
+    return (uint32_t)t[3] << 24 | RGB(t[0], t[1], t[2]);
+}
+static void place_apps(void) // the first app of the card, weather, timer, music, the rest, then the card's others
+{
+    static const uint8_t ORDER[APPS] = { 1, 2, 0, 3, 4, 5, 6, 7, 8 };
+    int n = 0;
+    if (shelf.n) slot[APPS] = n++;
+    for (int i = 0; i < APPS; i++) slot[ORDER[i]] = n++;
+    for (int i = 1; i < shelf.n; i++) slot[APPS + i] = n++;
+}
+static float icon_y(int i, float p) { return mix(388, 56, p) + slot[i] / 3 * mix(138, 104, p); }
 static float icon_size(float p) { return mix(74, 64, clampf(p, 0, 1)); }
 
 /* ---------- weather ---------- */
@@ -407,13 +439,13 @@ static void home(void)
     glass(SHEET, sx, sy, sw, sh, 50, SMOKE);
     hit(sx, sy, sw, sh, H_NONE, 0);
     G.cx0 = sx + 6; G.cy0 = sy + 4; G.cx1 = sx + sw - 6; G.cy1 = sy + sh - 4;
-    for (int i = 0; i < APPS; i++) {
-        int row = SLOT[i] / 3;
+    for (int i = 0; i < napps(); i++) {
+        int row = slot[i] / 3;
         float al = row ? ramp(p, .25f + row * .1f, .6f + row * .12f) : 1;
         if (al <= 0) continue;
-        float ix = CX[SLOT[i] % 3], iy = icon_y(i, p) + (1 - al) * 26;
+        float ix = CX[slot[i] % 3], iy = icon_y(i, p) + (1 - al) * 26;
         if (!(st.app == i && S.app.x > .02f)) app_icon(IC0 + i, i, ix, iy, icon_size(p) * S.press[i].x * (row ? mix(.8f, 1, al) : 1), al);
-        text(IL0 + i, APP[i].name, ix, iy + mix(56, 46, p), F20_6, WHITE, ramp(p, .55f, .95f) * al, 1);
+        text(IL0 + i, app_name(i), ix, iy + mix(56, 46, p), F20_6, WHITE, ramp(p, .55f, .95f) * al, 1);
         hit(ix - 54, iy - (p > .5f ? 38 : 46), 108, p > .5f ? 100 : 92, H_APP, i);
     }
     G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
@@ -763,8 +795,40 @@ static void view_settings(void)
         hit(x, 114, 100, 150, H_WALL, i);
     }
     slider(SB, IMG_SUN, 276, st.bri, H_BRIGHT);
-    pill(V0 + 25, "Wi-Fi", 28, 360, 150, 50, false, H_WIFI, 0);
-    pill(V0 + 27, "Clock", 190, 360, 150, 50, false, H_CLOCK, 0);
+    pill(V0 + 25, "Wi-Fi", 22, 360, 102, 50, false, H_WIFI, 0);
+    pill(V0 + 27, "Clock", 133, 360, 102, 50, false, H_CLOCK, 0);
+    pill(V0 + 29, "Card", 244, 360, 102, 50, false, H_CARD, 0);
+}
+static void view_card(void) // the memory card and what is on it
+{
+    char s[72];
+    if (shelf.state != CARD_READY) {
+        bool none = shelf.state == CARD_NONE;
+        text(V0, none ? "No memory card" : "This card can\2t be read", SCR_W / 2, 160, F24_6, WHITE, 1, 1);
+        text(V0 + 1, none ? "Push one in until it clicks." : "Format it as FAT32.", SCR_W / 2, 196, F21_5, WHITE, .8f, 1);
+    } else {
+        if (shelf.size_mb >= 1000) snprintf(s, sizeof s, "%d GB card, %d app%s", (shelf.size_mb + 500) / 1000, shelf.n + shelf.more, shelf.n + shelf.more == 1 ? "" : "s");
+        else snprintf(s, sizeof s, "%d MB card, %d app%s", shelf.size_mb, shelf.n + shelf.more, shelf.n + shelf.more == 1 ? "" : "s");
+        text(V0, s, 30, 98, F22_6, WHITE, 1, 0);
+        float y = 122;
+        for (int i = 0; i < shelf.n; i++, y += 50) {
+            const shelf_app_t *a = &shelf.app[i];
+            rr(V0 + 2 + i * 3, 16, y, 336, 44, 20, WHITE, .15f);
+            text(V0 + 3 + i * 3, a->name, 34, y + 22, F22_6, WHITE, 1, 0);
+            snprintf(s, sizeof s, "Version %u", (unsigned)a->version);
+            text(V0 + 4 + i * 3, s, 334, y + 22, F20_5, WHITE, .72f, 2);
+        }
+        for (int i = 0; i < shelf.nbad && y < 330; i++, y += 50) {
+            text(V0 + 20 + i * 2, shelf.bad[i].file, 30, y + 12, F20_6, RGB(255, 170, 120), 1, 0);
+            text(V0 + 21 + i * 2, shelf.bad[i].why, 30, y + 34, F20_5, WHITE, .8f, 0);
+        }
+        if (shelf.more && y < 340) { snprintf(s, sizeof s, "No room to show %d more", shelf.more); text(V0 + 30, s, 30, y + 14, F20_5, WHITE, .8f, 0); }
+        else if (!shelf.n && !shelf.nbad) {
+            text(V0 + 30, "Copy apps into a folder named", SCR_W / 2, 200, F21_5, WHITE, .8f, 1);
+            text(V0 + 31, "\"apps\" on this card.", SCR_W / 2, 228, F21_5, WHITE, .8f, 1);
+        }
+    }
+    pill(V0 + 40, "Look again", 94, 372, 180, 46, false, H_LOOK, 0);
 }
 static void page_view(void)
 {
@@ -774,9 +838,10 @@ static void page_view(void)
     case P_NETWORK: view_network(); break;
     case P_KEYS: view_keys(); break;
     case P_TOWNS: view_towns(); break;
+    case P_CARD: view_card(); break;
     }
 }
-static const char *page_name(void) { return st.page == P_CLOCK ? "Clock" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : "Password"; }
+static const char *page_name(void) { return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : "Password"; }
 static void open_wifi(void)
 {
     st.app = 8; st.page = P_WIFI; st.list_from = 0;
@@ -792,162 +857,237 @@ static void go_back(void)
     }
 }
 
-enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_SHAKE };
+enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_OWN };
 static struct { bool down, longp; float x, y, x0, y0, gx, gy, s0, path; double t0; int mode, n, icon; hit_t hot; bool hit; spring_t *s; struct { float x, y; double t; } h[12]; } F;
 
-/* ---------- dice ---------- */
-// The screens of the dice roller design, to the pixel. Its look fills the whole screen, so nothing of the launcher shows but the bar.
-enum { D_COUNT, D_LOOKS, D_ROLL, D_PREV, D_NEXT, D_USE, D_BODY, D_INK, D_LETTER, D_SAVE, D_FEWER, D_MORE, D_SIDES };
-#define BUTTON 0x1f1f23
-static void sign(int id, int img, float cx, float cy) { mask(id, FIRST_DICE + img, cx, cy, WHITE, 1); }
-static void button(int id, float x, float y, float w, float h, float r, bool strong, const char *s, int fi, int act)
+/* ---------- apps from the memory card ---------- */
+void (*ui_load_app)(int i);
+void *(*ui_app_alloc)(size_t n);
+void (*ui_card_look)(void);
+static bool plain(int app) { return app >= APPS && shelf.app[app - APPS].plain; }
+static bool own_runs(void) { return st.app >= APPS && st.app == run.app && run.state == RUN_READY; }
+
+static void draw_canvas(const op_t *op, const strip_t *d, rect_t c) // on both cores
 {
-    rr(id, x, y, w, h, r, strong ? WHITE : BUTTON, 1);
-    if (s) text(id + 1, s, x + w / 2, y + h / 2, fi, strong ? 0 : WHITE, 1, 1);
-    hit(x, y, w, h, H_DICE, act);
+    const int x = op->p[0], y = op->p[1], R = op->p[4];
+    if (R) { // while the app opens: stay inside the panel's round corners
+        const rect_t p = run.panel;
+        for (int i = c.y0, j; i < c.y1; i = j) {
+            float e = MAX(p.y0 + R - i - .5f, i + .5f - p.y1 + R);
+            int in = e > 0 ? (int)ceilf(R - sqrtf(MAX(0, R * R - e * e))) + 1 : 0;
+            j = i + 1;
+            if (e <= 0) j = MAX(j, MIN(c.y1, p.y1 - R));
+            op_t o = *op;
+            o.p[4] = 0;
+            rect_t row = { MAX(c.x0, p.x0 + in), i, MIN(c.x1, p.x1 - in), j };
+            if (row.x0 < row.x1) draw_canvas(&o, d, row);
+        }
+        return;
+    }
+    const rect_t q = { MAX(c.x0 - x, 0), MAX(c.y0 - y, 0), MIN(c.x1 - x, op->p[2]), MIN(c.y1 - y, op->p[3]) };
+    if (q.x0 >= q.x1 || q.y0 >= q.y1) return;
+    uint16_t *px = d->px - d->r.x0 + x + (y - d->r.y0) * d->stride;
+    run.a->draw(op->serial, px, d->stride, q);
+    if (op->alpha < 255) for (int i = q.y0; i < q.y1; i++) { uint16_t *o = px + i * d->stride + q.x0; mix_run(o, o, op->alpha >> 3, 0, 0, 0, q.x1 - q.x0); }
 }
-static dice_set_t dice_seen(void) // what the picture shows
+
+/* what an app may call */
+static int own_print(char *out, size_t size, const char *format, ...)
 {
-    dice_set_t d = dice;
-    if (st.page == P_LOOKS) d.theme = dc.peek;
-    if (st.page == P_OWN) d.theme = 6;
-    return d;
+    va_list v;
+    va_start(v, format);
+    int n = vsnprintf(out, size, format, v);
+    va_end(v);
+    return n;
 }
-static void dice_picture(int id, float x, float y, int size, float r) // size 0 is the tray
+static void own_log(const char *s) { printf("%s: %s\n", run.app >= APPS ? app_name(run.app) : "app", s); }
+static void own_now(app_time_t *t) { *t = (app_time_t){ env.year, env.month, env.day, env.hour, env.min }; }
+static void own_tilt(float *right, float *down) { *right = env.tilt[0]; *down = env.tilt[1]; }
+static void *own_alloc(size_t n) { return ui_app_alloc ? ui_app_alloc(n) : 0; }
+static void own_save(const void *data, size_t n)
+{
+    if (run.app < APPS || n > sizeof keep.data) return;
+    strcpy(keep.id, shelf.app[run.app - APPS].id);
+    memcpy(keep.data, data, n);
+    keep.n = n; keep.dirty = true; keep.since = st.now;
+}
+bool ui_app_saved(char id[16], void *data, size_t *n)
+{
+    if (!keep.dirty || st.now - keep.since < 2000) return false;
+    keep.dirty = false;
+    memcpy(id, keep.id, 16); memcpy(data, keep.data, keep.n);
+    *n = keep.n;
+    return true;
+}
+static void own_knock(const knock_t *k) { if (run.nknocks < LEN(run.knock)) run.knock[run.nknocks++] = *k; }
+static void own_sound_soon(void) { run.wake = true; }
+int ui_knocks(knock_t *o, int most) { int n = MIN(run.nknocks, most); memcpy(o, run.knock, n * sizeof *o); run.nknocks = 0; return n; }
+bool ui_sound_soon(void) { bool w = run.wake; run.wake = false; return w; }
+static int own_add_font(int h, int n, const glyph_t *g, int nk, const kern_t *k, const uint8_t *from)
+{
+    if (run.fonts == OWN_FONTS) return -1;
+    font[FONTS + run.fonts] = (font_t){ g, k, n, nk, h, from };
+    return FONTS + run.fonts++;
+}
+static int own_add_picture(int w, int h, const uint16_t *rgb, const uint8_t *a)
+{
+    if (run.pictures == MAX_OWN) return -1;
+    A[FIRST_OWN + run.pictures] = (asset_t){ w, h, rgb, a, 0, 0 };
+    return FIRST_OWN + run.pictures++;
+}
+static bool own_id(int id) { return id >= 0 && id < APP_IDS; }
+static bool own_font(int f) { return f >= 0 && f < FONTS + run.fonts; }
+static bool own_pic(int p) { return p >= FIRST_OWN && p < FIRST_OWN + run.pictures; }
+static void own_box(int id, float x, float y, float w, float h, float r, uint32_t c, float al) { if (own_id(id)) rr(V0 + id, x, y, w, h, r, c, al); }
+static void own_ring(int id, float x, float y, float r, float half, float part, uint32_t c, float al) { if (own_id(id)) arc(V0 + id, x, y, r, half, part, c, al); }
+static void own_text(int id, const char *s, float x, float y, int f, uint32_t c, float al, int align) { if (own_id(id) && own_font(f) && s[0]) text(V0 + id, s, x, y, f, c, al, align); }
+static int own_text_width(const char *s, int f)
+{
+    int w = 0;
+    if (!own_font(f)) return 0;
+    for (const char *c = s; *c; c++) w += glyph(&font[f], *c)->adv + (c[1] ? kern(&font[f], *c, c[1]) : 0);
+    return (w + 255) >> 8;
+}
+static void own_picture(int id, int p, float x, float y, float al) { if (own_id(id) && own_pic(p) && A[p].rgb) image(V0 + id, p, x, y, al); }
+static void own_stencil(int id, int p, float x, float y, uint32_t c, float al) { if (own_id(id) && own_pic(p)) mask(V0 + id, p, x, y, c, al); }
+static void own_glass(int id, float x, float y, float w, float h, float r, uint32_t tint) { if (own_id(id) && G.a >= 1) glass(V0 + id, x + G.x, y + G.y, w, h, MIN(r, 56), tint); }
+static int own_radius;
+static void own_canvas(int id, int tag, float x, float y, int w, int h)
 {
     int X = rnd(x + G.x), Y = rnd(y + G.y);
     uint8_t a = opacity(1);
-    if (!a) return;
-    op_t *o = push(id, OP_DICE, X, Y, X + (size ? size : SCR_W), Y + (size ? size : TRAY_H));
-    o->alpha = a; o->serial = size;
-    o->p[0] = X; o->p[1] = Y; o->p[4] = r;
-    dc.shown = o->type == OP_DICE; dc.size = size; dc.x = X; dc.y = Y;
+    if (!own_id(id) || !a || run.canvas.shown || !run.a->draw) return;
+    op_t *o = push(V0 + id, OP_CANVAS, X, Y, X + w, Y + h);
+    if (o->type != OP_CANVAS) return;
+    o->alpha = a; o->serial = tag;
+    o->p[0] = X; o->p[1] = Y; o->p[2] = w; o->p[3] = h; o->p[4] = own_radius;
+    run.canvas.shown = true; run.canvas.tag = tag; run.canvas.x = X; run.canvas.y = Y; run.canvas.w = w; run.canvas.h = h;
 }
-static void view_roll(float r)
+static void own_touch(float x, float y, float w, float h, int act, int kind) { hit(x, y, w, h, kind == TOUCH_DRAG ? H_OWN_DRAG : H_OWN, act); }
+static const os_t OS = {
+    .api = APP_API, .alloc = own_alloc, .print = own_print, .log = own_log, .now = own_now, .tilt = own_tilt, .save = own_save, .knock = own_knock, .sound_soon = own_sound_soon,
+    .add_font = own_add_font, .add_picture = own_add_picture, .box = own_box, .ring = own_ring, .text = own_text, .text_width = own_text_width,
+    .picture = own_picture, .stencil = own_stencil, .glass = own_glass, .canvas = own_canvas, .touch = own_touch };
+
+/* bringing it in and letting it go */
+static void own_drop(void) // forgets everything that lies in the app's memory
 {
-    char s[16];
-    int t = dice_total();
-    dice_picture(V0, 0, 0, 0, r);
-    hit(0, 0, SCR_W, TRAY_H, H_TRAY, 0);
-    snprintf(s, sizeof s, dice.sides == PERCENT ? "d%%" : "%dd%d", dice.count, dice.sides);
-    button(V0 + 1, 18, 336, 114, 88, 28, false, s, R30_5, D_COUNT);
-    button(V0 + 3, 236, 336, 114, 88, 28, false, dice_theme(dice.theme), R26_5, D_LOOKS);
-    if (t < 0) strcpy(s, "\3"); else snprintf(s, sizeof s, "%d", t);
-    text(V0 + 5, s, SCR_W / 2, 380, t > 99 ? R48_7 : R60_7, WHITE, 1, 1);
+    if (run.lent) frost_return(&scene);
+    double rest = run.rest;
+    if (keep.dirty) keep.since = -1e9; // store it at the next chance
+    memset(&run, 0, sizeof run);
+    run.app = -1; run.rest = rest;
+    ntext = text_used = 0; text_serial++; // pictures of texts go by the number of the font
 }
-static void view_looks(float r)
+static void own_open(int app)
 {
-    char s[28];
-    dice_picture(V0 + 10, 98, 29, 172, r);
-    button(V0 + 11, 18, 35, 72, 160, 28, false, 0, 0, D_PREV); sign(V0 + 12, DI_PREV, 54, 115);
-    button(V0 + 13, 278, 35, 72, 160, 28, false, 0, 0, D_NEXT); sign(V0 + 14, DI_NEXT, 314, 115);
-    text(V0 + 15, dc.peek == 6 ? "Your own" : dice_theme(dc.peek), SCR_W / 2, 241, R44_7, WHITE, 1, 1);
-    snprintf(s, sizeof s, "%d of %d", dc.peek + 1, DICE_THEMES);
-    text(V0 + 16, s, SCR_W / 2, 296, R26_5, 0xb9b9c2, 1, 1);
-    button(V0 + 17, 18, 336, 96, 88, 28, false, 0, 0, D_ROLL); sign(V0 + 18, DI_CLOSE, 66, 380);
-    button(V0 + 19, 126, 336, 224, 88, 28, true, dc.peek == 6 ? "Design it" : "Use", R32_7, D_USE);
+    if (run.app == app && run.state == RUN_READY) { if (run.a->show) run.a->show(); return; }
+    if (run.app == app && (run.state == RUN_LOADING || run.state == RUN_PREPARING)) return;
+    own_drop();
+    run.app = app; run.state = RUN_LOADING; run.since = st.now;
+    S.ready.x = S.ready.t = S.ready.v = 0; // fades in when it is ready
+    if (ui_load_app) ui_load_app(app - APPS);
 }
-static void view_own(float r)
+void ui_app_loaded(int i, app_main_t start, const char *why, const void *saved, size_t n)
 {
-    static const char *const N[3] = { "Die", "Ink", "Font" };
-    dice_picture(V0 + 30, 92, 18, 184, r);
-    for (int i = 0; i < 3; i++) {
-        float x = 18 + i * 114, round = i ? 22 : 12;
-        button(V0 + 31 + i * 5, x, 210, 104, 112, 26, false, 0, 0, D_BODY + i);
-        if (i < 2) { rr(V0 + 32 + i * 5, x + 30, 224.5f, 44, 44, round, WHITE, 1); rr(V0 + 33 + i * 5, x + 32, 226.5f, 40, 40, round - 2, i ? dice_ink(dice.ink) : dice_body(dice.body), 1); }
-        else sign(V0 + 32 + i * 5, DI_FONT_SLAB + dice.letters, x + 52, 246);
-        text(V0 + 34 + i * 5, N[i], x + 52, 292, R26_5, WHITE, 1, 1);
+    if (run.app != APPS + i || run.state != RUN_LOADING) return;
+    run.state = RUN_FAILED;
+    run.why = why ? why : "It didn\2t start.";
+    const app_t *a = start ? start(&OS) : 0;
+    if (!a || a->api != APP_API || !a->start || !a->view || !a->start(saved, n)) return;
+    run.a = a;
+    if (a->show) a->show();
+    run.state = RUN_PREPARING;
+}
+bool ui_card_idle(void) { return st.app < APPS && !F.down; }
+void ui_shelf(const shelf_t *s)
+{
+    own_drop();
+    shelf = *s;
+    for (int i = 0; i < shelf.n; i++) {
+        const uint8_t *p = shelf.app[i].icon;
+        for (int k = 0; k < ICON_SIZES; k++) { int w = 40 + k * 2; A[FIRST_ICON + i * ICON_SIZES + k] = (asset_t){ w, w, (const uint16_t *)p, p + w * w * 2, 0, 0 }; p += w * w * 3; }
     }
-    button(V0 + 50, 18, 336, 96, 88, 28, false, 0, 0, D_LOOKS); sign(V0 + 51, DI_CLOSE, 66, 380);
-    button(V0 + 52, 126, 336, 224, 88, 28, true, "Save", R32_7, D_SAVE);
+    place_apps();
+    redraw_all = true;
 }
-static const uint8_t KIND[7] = { 4, 6, 8, 10, 12, 20, PERCENT };
-static void view_count(void)
+
+static void own_view(float r)
 {
-    char s[8];
-    const bool percent = dice.sides == PERCENT;
-    for (int i = 0; i < 6; i++) { snprintf(s, sizeof s, "d%d", KIND[i]); button(V0 + 60 + i * 2, 18 + i % 4 * 85, 18 + i / 4 * 98, 77, 88, 26, dice.sides == KIND[i], s, R34_7, D_SIDES + i); }
-    button(V0 + 80, 188, 116, 162, 88, 26, percent, "Percentile", R26_5, D_SIDES + 6);
-    button(V0 + 77, 18, 336, 332, 88, 28, true, "Done", R32_7, D_ROLL);
-    if (percent) { text(V0 + 74, "1 to 100", SCR_W / 2, 270, R44_7, WHITE, 1, 1); return; } // always one die for the tens and one for the ones
-    button(V0 + 72, 18, 226, 104, 88, 26, false, 0, 0, D_FEWER); sign(V0 + 73, DI_FEWER, 70, 270);
-    snprintf(s, sizeof s, "%d", dice.count);
-    text(V0 + 74, s, SCR_W / 2, 270, R60_7, WHITE, 1, 1);
-    button(V0 + 75, 246, 226, 104, 88, 26, false, 0, 0, D_MORE); sign(V0 + 76, DI_MORE, 298, 270);
+    if (run.app != st.app) return;
+    own_radius = r;
+    if (run.state == RUN_READY) { float a = G.a; G.a *= clampf(S.ready.x, 0, 1); if (G.a > 0) run.a->view(); G.a = a; }
+    else if (run.state == RUN_FAILED) {
+        char s[44];
+        snprintf(s, sizeof s, "%s can\2t open", app_name(run.app));
+        text(V0, s, SCR_W / 2, 262, F24_6, WHITE, 1, 1);
+        text(V0 + 1, run.why, SCR_W / 2, 298, F21_5, WHITE, .8f, 1);
+    } else if (st.now - run.since > 700) text(V0, "Loading", SCR_W / 2, 262, F22_6, WHITE, .8f, 1);
 }
-static void dice_app(float e, float x, float y, float w, float h, float ix, float iy, float z)
+static void own_app(float e, float x, float y, float w, float h, float ix, float iy, float z) // on black, without the launcher's glass
 {
-    float r = dc.full ? 0 : 24 + rnd(e * 8) * 4, k = ramp(e, 0, .9f);
+    float r = run.full ? 0 : 24 + rnd(e * 8) * 4, k = ramp(e, 0, .9f);
     rr(APPV, x, y, w, h, r, 0, 1);
-    dice_panel((rect_t){ rnd(x), rnd(y), rnd(x + w), rnd(y + h) });
+    run.panel = (rect_t){ rnd(x), rnd(y), rnd(x + w), rnd(y + h) };
     nhits = 0;
     hit(0, 0, SCR_W, SCR_H, H_NONE, 0);
-    app_icon(APPI, DICE, mix(ix, SCR_W / 2, k), mix(iy, 165, k), mix(z, 78, k), 1 - ramp(e, .3f, .75f));
+    app_icon(APPI, st.app, mix(ix, SCR_W / 2, k), mix(iy, 165, k), mix(z, 78, k), 1 - ramp(e, .3f, .75f) * clampf(S.ready.x, 0, 1));
     G.a = ramp(e, .6f, .96f);
     G.y = (1 - e) * 70;
-    if (!dc.full) { G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3; }
-    if (G.a > 0) switch (st.page) {
-    case P_LOOKS: view_looks(r); break;
-    case P_OWN: view_own(r); break;
-    case P_COUNT: view_count(); break;
-    default: view_roll(r);
-    }
+    if (!run.full) { G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3; }
+    if (G.a > 0) own_view(r);
     rr(BAR, 136, 434, 96, 6, 3, WHITE, .5f);
     G.a = 1; G.y = 0; G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
 }
-static void dice_tap(int act)
+static bool own_out(void) { return own_runs() && S.app.t == 1 && S.app.x > .9f; }
+bool ui_wants_motion(void) { return own_out() && run.a->motion && (!run.a->wants_motion || run.a->wants_motion()); }
+bool ui_motion(float gx, float gy, float gz, float dt) { return ui_wants_motion() && !F.down && run.a->motion(gx, gy, gz, dt); }
+static bool own_before(float dt, double ms) // memory and movement
 {
-    switch (act) {
-    case D_COUNT: st.page = P_COUNT; break;
-    case D_LOOKS: if (st.page == P_MAIN) dc.peek = dice.theme; st.page = P_LOOKS; break;
-    case D_ROLL: st.page = P_MAIN; break;
-    case D_PREV: dc.peek = (dc.peek + DICE_THEMES - 1) % DICE_THEMES; break;
-    case D_NEXT: dc.peek = (dc.peek + 1) % DICE_THEMES; break;
-    case D_USE: if (dc.peek == 6) st.page = P_OWN; else { dice.theme = dc.peek; st.page = P_MAIN; } break;
-    case D_BODY: dice.body = (dice.body + 1) % DICE_BODIES; break;
-    case D_INK: dice.ink = (dice.ink + 1) % DICE_INKS; break;
-    case D_LETTER: dice.letters = (dice.letters + 1) % DICE_LETTERS; break;
-    case D_SAVE: dice.theme = 6; st.page = P_MAIN; break;
-    case D_FEWER: dice.count = MAX(1, dice.count - 1); break;
-    case D_MORE: dice.count = MIN(MAX_DICE, dice.count + 1); break;
-    default: dice.sides = KIND[act - D_SIDES];
-    }
-    dice_use(&dice);
+    const bool here = st.app >= APPS && st.app == run.app, has = run.a && run.a->scratch && plain(run.app);
+    if (here && has && !run.lent) { run.lent = true; run.a->scratch(frost_lend(&scene, SMOKE)); }
+    if (run.lent && ((st.app >= 0 && !here) || (st.app < 0 && F.down && F.icon >= 0 && F.icon != run.app))) { run.lent = false; run.a->scratch(0); frost_return(&scene); }
+    if (run.state == RUN_READY) S.ready.t = 1;
+    run.full = here && plain(st.app) && S.app.t == 1 && S.app.x > .998f && !S.app.held;
+    run.canvas.shown = false;
+    run.moving = here && run.state == RUN_READY && S.app.x > .5f && run.a->step && run.a->step(dt, ms);
+    if (st.app >= 0 || F.down) run.rest = ms;
+    return run.moving || (here && (run.state == RUN_LOADING || run.state == RUN_PREPARING));
 }
-static bool dice_out(void) { return st.app == DICE && st.page == P_MAIN && S.app.t == 1 && S.app.x > .9f; }
-bool ui_wants_motion(void) { return dice_out(); }
-bool ui_motion(float gx, float gy, float gz, float dt) { return dice_out() && !F.down && dice_motion(gx, gy, gz, dt); }
-static bool dice_before(float dt, double ms) // memory and physics
+static bool own_idle(int app, bool (*more)(void)) // true if the app used the time
 {
-    bool other = st.app >= 0 && st.app != DICE;
-    if (st.app == DICE && !dc.lent) { dc.lent = true; dice_pool(frost_lend(&scene, SMOKE)); dice_use(&dice); }
-    if (dc.lent && (other || (st.app < 0 && F.down && F.icon >= 0 && F.icon != DICE))) { dc.lent = false; dice_pool(0); frost_return(&scene); }
-    dc.full = st.app == DICE && S.app.t == 1 && S.app.x > .998f && !S.app.held;
-    dc.shown = false;
-    dc.rolling = st.app == DICE && st.page == P_MAIN && S.app.x > .5f && dice_step(dt);
-    if (st.app == DICE && (st.page == P_LOOKS || st.page == P_OWN)) dc.turn = fmodf(dc.turn + dt * .8f, 2 * PI2);
-    if (st.app >= 0 || F.down) dc.rest = ms;
-    return dc.rolling;
+    if (!run.a) return false;
+    if (run.state == RUN_PREPARING) {
+        if (S.app.x != S.app.t || S.app.held) return true; // not while it opens
+        while (run.a->idle && run.a->idle()) if (!more()) return true;
+        run.state = RUN_READY;
+        return true;
+    }
+    const bool home = app < 0 && !F.down && !moving && !spread_.on && st.now - run.rest > 1200; // there is nothing else to do
+    if (run.state != RUN_READY || (app != run.app && !home) || !run.a->idle) return false;
+    if (!run.lent && run.a->scratch && plain(run.app)) { run.lent = true; run.a->scratch(frost_lend(&scene, SMOKE)); }
+    return (app != run.app || !moving) && run.a->idle();
 }
 
 static void app_view(void)
 {
-    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings, 0 };
+    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings };
     if (st.app < 0) return;
     float p = S.app.x;
     if (p <= .004f && S.app.t == 0 && !S.app.held) { st.app = -1; st.page = P_MAIN; return; }
-    float e = clampf(p, 0, 1), ix = CX[SLOT[st.app] % 3], iy = icon_y(st.app, clampf(S.sheet.x, 0, 1)), z = icon_size(S.sheet.x);
+    float e = clampf(p, 0, 1), ix = CX[slot[st.app] % 3], iy = icon_y(st.app, clampf(S.sheet.x, 0, 1)), z = icon_size(S.sheet.x);
     float x = mix(ix - z / 2, 0, e), y = mix(iy - z / 2, 0, e), w = mix(z, SCR_W, e), h = mix(z, SCR_H, e), k = ramp(e, 0, .9f);
     char s[8];
-    if (st.app == DICE) { dice_app(e, x, y, w, h, ix, iy, z); return; }
-    glass(APPV, x, y, w, h, 24 + rnd(e * 8) * 4, (uint32_t)APP[st.app].a << 24 | RGB(APP[st.app].r, APP[st.app].g, APP[st.app].b));
+    if (plain(st.app)) { own_app(e, x, y, w, h, ix, iy, z); return; }
+    glass(APPV, x, y, w, h, 24 + rnd(e * 8) * 4, app_tint(st.app));
+    run.panel = (rect_t){ rnd(x), rnd(y), rnd(x + w), rnd(y + h) };
     nhits = 0;
     hit(0, 0, SCR_W, SCR_H, H_NONE, 0);
     app_icon(APPI, st.app, mix(ix, 52, k), mix(iy, 44, k), mix(z, 40, k), 1);
     G.a = ramp(e, .6f, .96f);
     G.y = (1 - e) * 70;
     G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3;
-    text(APPN, st.page ? page_name() : APP[st.app].name, 84, 44, F24_6, WHITE, 1, 0);
+    text(APPN, st.page ? page_name() : app_name(st.app), 84, 44, F24_6, WHITE, 1, 0);
     snprintf(s, sizeof s, "%02d:%02d", env.hour % 100, env.min % 100);
     if (!st.page) text(APPT, s, 334, 44, F22_6, WHITE, .85f, 2);
     else if (st.page != P_CLOCK) {
@@ -955,7 +1095,7 @@ static void app_view(void)
         text(BACK + 1, "Back", 302, 44, F21_6, WHITE, 1, 1);
         hit(236, 0, 132, 72, H_BACK, 0);
     }
-    if (G.a > 0 && (st.app != 7 || e > .97f)) { if (st.page) page_view(); else VIEW[st.app](); }
+    if (G.a > 0 && (st.app != 7 || e > .97f)) { if (st.page) page_view(); else if (st.app >= APPS) own_view(24 + rnd(e * 8) * 4); else VIEW[st.app](); }
     rr(BAR, 136, 432, 96, 6, 3, WHITE, .7f);
     G.a = 1; G.y = 0; G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
 }
@@ -971,7 +1111,7 @@ static void velocity(float *vx, float *vy)
     *vy = (F.h[b].y - F.h[a].y) / dt;
 }
 static void grab(spring_t *s) { s->held = true; s->v = 0; F.s = s; F.s0 = s->x; }
-static void press_none(void) { for (int i = 0; i < APPS; i++) S.press[i].t = 1; }
+static void press_none(void) { for (int i = 0; i < MAX_APPS; i++) S.press[i].t = 1; }
 static void start_spread(int wall, float x, float y)
 {
     if (spread_.on) return;
@@ -995,7 +1135,7 @@ static void changed_clock(void)
 static void tap(const hit_t *h)
 {
     switch (h->kind) {
-    case H_APP: st.app = h->i; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); break;
+    case H_APP: if (h->i >= napps()) break; if (h->i >= APPS) own_open(h->i); st.app = h->i; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); break;
     case H_TOGGLE: st.on ^= 1 << h->i; S.tog[h->i].t = st.on >> h->i & 1;
         if (h->i) break;
         net.state = !(st.on & 1) ? NET_OFF : net.ssid[0] ? NET_JOINING : NET_IDLE; // net.c follows in a moment
@@ -1038,8 +1178,9 @@ static void tap(const hit_t *h)
         st.app = 1; st.page = P_MAIN;
         ask(CMD_WEATHER, 0, 0);
         break;
-    case H_TRAY: dice_toss(); break;
-    case H_DICE: dice_tap(h->i); break;
+    case H_CARD: st.page = P_CARD; break;
+    case H_LOOK: if (ui_card_look) ui_card_look(); break;
+    case H_OWN: case H_OWN_DRAG: if (own_runs() && run.a->tap) run.a->tap(h->i); break;
     case H_UNIT: ui_fahrenheit = !ui_fahrenheit; break;
     case H_UP: case H_DN: {
         int d = h->kind == H_UP ? 1 : -1;
@@ -1076,9 +1217,9 @@ void ui_move(float x, float y, double t)
     float dx = x - F.x0, dy = y - F.y0;
     if (F.hit && F.hot.kind == H_KEY) { int k = key_at(x, y); if (k != kb.key) { kb.key = k; kb.since = t; } return; }
     if (F.mode == M_DRAG) { drag(&F.hot, x); return; }
-    if (F.hit && F.hot.kind == H_TRAY && (!F.mode || F.mode == M_SHAKE) && !(!F.mode && F.x0 < 24 && dx > fabsf(dy))) { // the finger moves the tray
+    if (F.hit && F.hot.kind == H_OWN_DRAG && (!F.mode || F.mode == M_OWN) && !(!F.mode && F.x0 < 24 && dx > fabsf(dy))) { // the app gets the movement
         F.path += hypotf(mx, my);
-        if (F.path > 14) { F.mode = M_SHAKE; dice_shake(mx, my); }
+        if (F.path > 14) { F.mode = M_OWN; if (own_runs() && run.a->drag) run.a->drag(F.hot.i, mx, my, false); }
         return;
     }
     if (!F.mode && hypotf(dx, dy) > 10) {
@@ -1117,7 +1258,7 @@ void ui_up(void)
         if (F.hit && is_drag(F.hot.kind)) drag(&F.hot, F.x); else if (F.hit) tap(&F.hot); else if (S.ctl.t > .5f) S.ctl.t = 0;
         return;
     }
-    if (F.mode == M_SHAKE) dice_let_go();
+    if (F.mode == M_OWN && own_runs() && run.a->drag) run.a->drag(F.hot.i, 0, 0, true);
     spring_t *s = F.s;
     if (!s) return;
     s->held = false;
@@ -1132,6 +1273,7 @@ void ui_up(void)
 void ui_home(void)
 {
     if (F.down) return;
+    if (S.app.t > 0 && own_runs() && run.a->back) run.a->back();
     if (S.app.t > 0 && st.page) st.page = P_MAIN;
     if (S.app.t > 0) S.app.t = 0; else S.sheet.t = 0;
     S.ctl.t = 0;
@@ -1258,7 +1400,7 @@ const frame_t *ui_frame(float dt, double ms)
     S.bubx.t = st.app == 7 ? -env.tilt[0] : S.bubx.t;
     S.buby.t = st.app == 7 ? -env.tilt[1] : S.buby.t;
     moving = step(dt);
-    moving |= dice_before(dt, ms);
+    moving |= own_before(dt, ms);
     nd = 0;
     spread_step(dt);
     if (F.down && !F.mode && !F.longp && ms - F.t0 > 520 && !F.hit && st.app < 0 && S.ctl.t < .5f && S.sheet.t < .5f) { F.longp = true; start_spread((st.wall + 1) % 3, F.x, F.y); }
@@ -1276,15 +1418,14 @@ const frame_t *ui_frame(float dt, double ms)
     count[cur] = nhits = 0;
     if (ntext > MAX_TEXT * 3 / 4 || text_used > TEXT_BYTES * 3 / 4) { ntext = text_used = 0; text_serial++; }
     G.a = 1; G.x = G.y = G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
-    if (!dc.full) home(); // nothing of it shows behind the dice
+    if (!run.full) home(); // nothing of it shows behind the app
     app_view();
     if (env.note[0]) { rr(NOTEB, 74, 4, 220, 28, 14, 0, .75f); text(NOTE, env.note, SCR_W / 2, 18, F20_5, WHITE, 1, 1); }
     find_changes();
-    if (dc.shown) {
-        rect_t r[2 * MAX_DICE + 1];
-        dice_set_t seen = dice_seen();
-        int k = dice_frame(&seen, dc.size, dc.size ? dc.turn : fmod(ms, 1e6), r);
-        for (int i = 0; i < k; i++) add((rect_t){ (r[i].x0 + dc.x) & ~7, r[i].y0 + dc.y, (r[i].x1 + dc.x + 7) & ~7, r[i].y1 + dc.y }); // the tray is drawn eight pixels at a time
+    if (run.canvas.shown && run.a->changed) {
+        rect_t r[APP_MAX_RECTS];
+        int k = run.a->changed(run.canvas.tag, r), X = run.canvas.x, Y = run.canvas.y;
+        for (int i = 0; i < k && i < APP_MAX_RECTS; i++) add((rect_t){ MAX(X, (r[i].x0 + X) & ~7), MAX(Y, r[i].y0 + Y), MIN(X + run.canvas.w, (r[i].x1 + X + 7) & ~7), MIN(Y + run.canvas.h, r[i].y1 + Y) }); // apps may draw eight pixels at a time
     }
     find_lens();
     bool same = has_lens && had_lens && !memcmp(&lens, &last_lens, sizeof lens) && light_x == was_lx && light_y == was_ly;
@@ -1308,14 +1449,9 @@ void ui_prefetch(bool (*more)(void))
 {
     if (bake_some(&scene, &frame, more) || !more()) return;
     int app = st.app >= 0 ? st.app : F.down ? F.icon : -1;
-    if (app == DICE || (app < 0 && !F.down && !moving && !spread_.on && st.now - dc.rest > 1200)) { // the dice, while there is nothing else to do
-        dice_set_t seen = dice_seen();
-        if (!dc.lent) { dc.lent = true; dice_pool(frost_lend(&scene, SMOKE)); }
-        if (app != DICE) dice_use(&dice);
-        if ((app != DICE || !moving) && dice_bake(&seen)) return;
-        app = -1;
-    }
-    uint32_t key = app < 0 ? SMOKE : (uint32_t)APP[app].a << 24 | RGB(APP[app].r, APP[app].g, APP[app].b);
+    if (own_idle(app, more)) return;
+    if (app >= APPS && plain(app)) app = -1;
+    uint32_t key = app < 0 ? SMOKE : app_tint(app);
     static const uint8_t R[3] = { 50, 38, 54 };
     if (app < 0) { for (int i = 0; i < 3 && more(); i++) corner_need(&scene, SMOKE, R[i]); return; }
     if (!spread_.on) frost_need(&scene, key);
@@ -1331,7 +1467,7 @@ static void take_wall(int i)
     glass_wall_changed(&scene, true);
     redraw_all = true;
 }
-bool ui_init(const void *assets, const void *dice, void *(*alloc)(size_t))
+bool ui_init(const void *assets, void *(*alloc)(size_t))
 {
     flash = assets;
     if (memcmp(flash, "GLA1", 4) || u32(flash + 4) != IMG_COUNT || u32(flash + 8) != DIGITS || u32(flash + 12) != FONTS) return false;
@@ -1360,18 +1496,8 @@ bool ui_init(const void *assets, const void *dice, void *(*alloc)(size_t))
         memcpy(&height, h + 2, 2);
         font[i] = (font_t){ (const glyph_t *)(flash + u32(h + 8)), (const kern_t *)(flash + u32(h + 16)), (int)u32(h + 4), (int)u32(h + 12), height, flash };
     }
-    const uint8_t *d = dice;
-    if (memcmp(d, "DIC2", 4) || u32(d + 4) != DICE_FONTS || u32(d + 8) != DICE_IMGS) return false;
-    for (int i = 0; i < DICE_FONTS; i++) {
-        const uint8_t *h = d + 16 + i * 20;
-        font[FONTS + i] = (font_t){ (const glyph_t *)(d + u32(h + 8)), (const kern_t *)(d + u32(h + 16)), (int)u32(h + 4), (int)u32(h + 12), (int)u32(h), d };
-    }
-    for (int i = 0; i < DICE_IMGS; i++) {
-        const uint8_t *h = d + 16 + DICE_FONTS * 20 + i * 8;
-        A[FIRST_DICE + i] = (asset_t){ h[0], h[2], 0, d + u32(h + 4), 0, 0 };
-    }
-    if (!dice_init(dice, alloc)) return false;
-    scene.dice = dice_draw;
+    scene.canvas = draw_canvas;
+    place_apps();
     if (!glass_pools(&scene, most, alloc)) return false;
     scene.wall = wall_px; scene.blur = blur_px; scene.assets = A;
     G.cx1 = SCR_W; G.cy1 = SCR_H;
@@ -1383,15 +1509,11 @@ bool ui_init(const void *assets, const void *dice, void *(*alloc)(size_t))
 void ui_load(const settings_t *s)
 {
     st.on = s->wifi | s->bt << 1 | s->bell << 2; st.lamps = s->lamps; st.bri = s->brightness / 100.f; st.vol = s->volume / 100.f;
-    dice_set_t d = s->dice;
-    bool kind = false;
-    for (int i = 0; i < 7; i++) kind |= d.sides == KIND[i];
-    if (kind && d.theme < DICE_THEMES && d.count && d.count <= MAX_DICE && d.body < DICE_BODIES && d.ink < DICE_INKS && d.letters < DICE_LETTERS) dice = d;
     springs_init();
     if (s->wall < 3 && s->wall != st.wall) take_wall(s->wall);
 }
 settings_t ui_settings(void)
 {
-    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), dice };
+    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), { 0 } };
 }
-void ui_open(int app) { st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests
+void ui_open(int app) { if (app >= APPS) own_open(app); st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests

@@ -1,7 +1,6 @@
 // Dice with real physics, drawn in 3D. Portable C, a port of the dice roller design.
 #pragma once
-#include "glass.h"
-#include "sound.h"
+#include "app.h"
 
 #define TRAY_H 330
 #define MAX_DICE 6
@@ -30,6 +29,5 @@ int dice_total(void);                                         // -1 while they r
 // Before drawing: works out this frame and which areas changed (up to 13, in the picture's own pixels). size 0 is the
 // tray, else one die of the given theme turning on black, in a square of that many pixels.
 int dice_frame(const dice_set_t *look, int size, float turn, rect_t *changed);
-void dice_panel(rect_t r);                                    // the opening app's edges
-void dice_draw(const op_t *op, const strip_t *d, rect_t c);   // p: x, y of the picture, two unused, radius of the panel's corners or 0 once it is open
+void dice_draw(uint16_t *px, int stride, rect_t c);            // px is where pixel 0, 0 of the picture is, c is inside of it
 bool dice_bake(const dice_set_t *look);                       // makes one more picture for these dice, false when all are there

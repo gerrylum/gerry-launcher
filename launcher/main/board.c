@@ -37,6 +37,7 @@ esp_err_t board_init(board_t *b)
     bool ok = wr(ex, 1, 0xB8) && wr(ex, 3, 0xB8);
     vTaskDelay(pdMS_TO_TICKS(20));
     ok = ok && wr(ex, 1, 0xFF);
+    ok = ok && wr(ex, 3, 0x38); // output 7 stays high too, as in Waveshare's V2 memory card example
     if (!ok) return ESP_FAIL;
     vTaskDelay(pdMS_TO_TICKS(150));
     b->v1 = i2c_master_probe(bus, ADDR_TOUCH_V1, 50) == ESP_OK;

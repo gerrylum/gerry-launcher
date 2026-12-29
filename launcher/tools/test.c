@@ -1,7 +1,10 @@
 // PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
 // that redrawing only what changed gives the same picture as redrawing everything.
-// cc -o test tools/test.c main/ui.c main/dice.c main/weather.c main/glass.c -Imain -lm && ./test main/assets.bin tools/script.txt <shots dir>
+// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
+// With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
+// and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 9.
 #include "ui.h"
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,10 +42,41 @@ static void paint(const frame_t *f, uint16_t *out)
     }
 }
 static double ms = 1e6;
+/* the memory card, played by a shared library */
+static shelf_t card;
+static void *lib, *given[64];
+static int ngiven, wanted = -1, delay;
+static uint8_t kept[APP_SAVED];
+static size_t nkept;
+static void *lend(size_t n) { void *p = aligned_alloc(64, (n + 63) & ~(size_t)63); memset(p, 0, n); return given[ngiven++] = p; }
+static void want(int i) { while (ngiven) free(given[--ngiven]); if (lib) dlclose(lib); lib = 0; wanted = i; delay = 5; }
+static void deliver(void)
+{
+    char id[16]; size_t n;
+    if (ui_app_saved(id, kept, &n)) nkept = n;
+    if (wanted < 0 || delay-- > 0) return;
+    int i = wanted;
+    wanted = -1;
+    lib = dlopen(getenv("APP"), RTLD_NOW | RTLD_LOCAL);
+    if (!lib) puts(dlerror());
+    ui_app_loaded(i, lib ? (app_main_t)dlsym(lib, "app_entry") : 0, lib ? 0 : "Is the memory card in?", kept, nkept);
+}
+static void card_in(void)
+{
+    if (!getenv("APP")) { ui_shelf(&card); return; }
+    static uint8_t icon[ICON_BYTES];
+    FILE *f = fopen(getenv("ICON"), "rb");
+    if (!f || fread(icon, 1, sizeof icon, f) != sizeof icon) { puts("no icon"); exit(1); }
+    fclose(f);
+    card = (shelf_t){ .state = CARD_READY, .n = 1, .size_mb = 31900, .nbad = 1, .app = { { "dice", "Dice", "dice.app", { 25, 16, 51, 168 }, true, 1, 700000, 1, icon } }, .bad = { { "notes.app", "damaged, copy it again" } } };
+    ui_load_app = want; ui_app_alloc = lend;
+    ui_shelf(&card);
+}
 static int bake_every = 1, frames, stale;
 static void step(void)
 {
     ms += 1000 / 60.;
+    deliver();
     paint(ui_frame(1 / 60.f, ms), fb);
     if (++frames % bake_every == 0) ui_prefetch(yes);
 }
@@ -65,13 +99,14 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (kind < 5) tx = x, ty = y;
         if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
         if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
-        if (rand() % 12 == 0) ui_open((int[]){ 8, 1, 9, 9 }[rand() % 4]);
+        if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 9 }[rand() % 4]; if (a < 9 || card.n) ui_open(a); }
+        if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
-        for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
+        for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; deliver(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
         if (rand() % 20) ui_up();
         if (rand() % 6 == 0) { env.light[0] = (rand() % 21 - 10) / 10.f; env.light[1] = (rand() % 21 - 10) / 10.f; env.tilt[0] = env.light[0]; }
         if (rand() % 6 == 0) { env.min = rand() % 60; env.hour = rand() % 24; env.battery = rand() % 101 - 1; }
-        for (int k = rand() % 60; k-- > 0;) { left = rand() % 3; ms += 1000 / 60.; paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
+        for (int k = rand() % 60; k-- > 0;) { left = rand() % 3; ms += 1000 / 60.; deliver(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
         paint(ui_frame(0, ms), fb); // lifting the finger changes the lens at once
         memcpy(full, fb, sizeof fb);
         ui_redraw(); paint(ui_frame(0, ms), full);
@@ -97,15 +132,9 @@ int main(int c, char **v)
     place = (town_t){ "Lisbon", "Lisbon, Portugal", 38.7f, -9.1f, false };
     net = (net_t){ .state = NET_ON, .ssid = "Home", .has_weather = true, .weather = { 18, 21, 12, 14, 2, true, .hours = HOURS } };
     for (int i = 0; i < HOURS; i++) { net.weather.hour[i] = 15 + i; net.weather.tenths[i] = T[i]; }
-    char dp[300];
-    snprintf(dp, sizeof dp, "%.*sdice.bin", (int)strlen(v[1]) - 10, v[1]);
-    f = fopen(dp, "rb");
-    fseek(f, 0, 2); n = ftell(f); rewind(f);
-    void *dd = aligned_alloc(64, (n + 63) & ~63);
-    if (fread(dd, 1, n, f) != (size_t)n) return 1;
-    fclose(f);
-    if (!ui_init(d, dd, grab)) return puts("bad assets"), 1;
+    if (!ui_init(d, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
+    card_in();
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
     f = fopen(v[2], "r");
     char line[80], cmd; float a[3], x = 0, y = 0; int bad = 0; char path0[300];

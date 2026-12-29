@@ -1,4 +1,4 @@
-// Bakes the dice app's lettering into main/dice.bin and main/dice_assets.h: 1 to 20 and the percentile numbers for the dice in six fonts,
+// Bakes the dice app's lettering into dice.bin and dice_assets.h: 1 to 20 and the percentile numbers for the dice in six fonts,
 // and the Rubik text and signs of its screens. Usage: node dice_assets.js <url of a page that loads the fonts> <out dir>
 const {chromium}=require(process.env.PLAYWRIGHT||'playwright');const fs=require('fs');
 const [,,url,out]=process.argv;
@@ -29,13 +29,14 @@ const r=await p.evaluate(async()=>{
  return{nums,fonts,img}});
 await b.close();
 const chunks=[];let off=0;const un=s=>Buffer.from(s,'base64');const add=buf=>{const pad=(4-off%4)%4;if(pad){chunks.push(Buffer.alloc(pad));off+=pad}const o=off;chunks.push(buf);off+=buf.length;return o};
+const rle=d=>{const o=[];for(let i=0,j;i<d.length;i=j){j=i+1;const v=d[i];if(v===0||v===255){while(j<d.length&&d[j]===v&&j-i<64)j++;o.push((v?64:0)|j-i-1)}else{while(j<d.length&&d[j]!==0&&d[j]!==255&&j-i<128)j++;o.push(128|j-i-1,...d.subarray(i,j))}}return Buffer.from(o)}; // the numbers are mostly clear or full
 const hdr=Buffer.alloc(16+r.fonts.length*20+r.img.length*8+r.nums.length*(4+29*20));add(hdr);
-hdr.write('DIC2',0);hdr.writeUInt32LE(r.fonts.length,4);hdr.writeUInt32LE(r.img.length,8);let o=16;
+hdr.write('DIC3',0);hdr.writeUInt32LE(r.fonts.length,4);hdr.writeUInt32LE(r.img.length,8);let o=16;
 for(const f of r.fonts){const gt=Buffer.alloc(f.G.length*16);f.G.forEach((g,i)=>{const q=i*16;gt.writeUInt8(g.c,q);gt.writeUInt8(g.w,q+1);gt.writeUInt8(g.y0,q+2);gt.writeUInt8(g.h,q+3);gt.writeUInt32LE(Math.round(g.adv*256),q+4);gt.writeUInt32LE(add(un(g.d[0])),q+8);gt.writeUInt32LE(add(un(g.d[1])),q+12)});
  const kt=Buffer.alloc(f.kern.length*4);f.kern.sort((a,b)=>a[0]-b[0]||a[1]-b[1]).forEach((k,i)=>{kt.writeUInt8(k[0],i*4);kt.writeUInt8(k[1],i*4+1);kt.writeInt16LE(k[2],i*4+2)});
  hdr.writeUInt32LE(f.h,o);hdr.writeUInt32LE(f.G.length,o+4);hdr.writeUInt32LE(add(gt),o+8);hdr.writeUInt32LE(f.kern.length,o+12);hdr.writeUInt32LE(add(kt),o+16);o+=20}
 for(const s of r.img){hdr.writeUInt16LE(s.w,o);hdr.writeUInt16LE(s.h,o+2);hdr.writeUInt32LE(add(un(s.d)),o+4);o+=8}
-for(const f of r.nums){hdr.writeFloatLE(f.eh,o);o+=4;for(const n of f.n){hdr.writeUInt16LE(n.w,o);hdr.writeUInt16LE(n.h,o+2);hdr.writeFloatLE(n.cy,o+4);hdr.writeFloatLE(n.s,o+8);hdr.writeFloatLE(n.wide,o+12);hdr.writeUInt32LE(add(un(n.d)),o+16);o+=20}}
+for(const f of r.nums){hdr.writeFloatLE(f.eh,o);o+=4;for(const n of f.n){hdr.writeUInt16LE(n.w,o);hdr.writeUInt16LE(n.h,o+2);hdr.writeFloatLE(n.cy,o+4);hdr.writeFloatLE(n.s,o+8);hdr.writeFloatLE(n.wide,o+12);hdr.writeUInt32LE(add(rle(un(n.d))),o+16);o+=20}}
 fs.writeFileSync(out+'/dice.bin',Buffer.concat(chunks));
-fs.writeFileSync(out+'/dice_assets.h',`// Written by tools/dice_assets.js.\n#pragma once\nenum { ${r.img.map(s=>'DI_'+s.name.toUpperCase()).join(', ')}, DICE_IMGS };\nenum { ${r.fonts.map((f,i)=>`R${f.name}${i?'':' = FONTS'}`).join(', ')}, ALL_FONTS };\n#define DICE_FONTS (ALL_FONTS - FONTS)\n`);
+fs.writeFileSync(out+'/dice_assets.h',`// Written by dice_assets.js.\n#pragma once\nenum { ${r.img.map(s=>'DI_'+s.name.toUpperCase()).join(', ')}, DICE_IMGS };\nenum { ${r.fonts.map((f,i)=>`R${f.name}`).join(', ')}, DICE_FONTS };\n`);
 console.log('bytes',off)})();
