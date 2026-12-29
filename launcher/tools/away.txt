@@ -1,0 +1,36 @@
+# Several saved networks, and the Assistant away from home. E: the server also gave an address that works everywhere.
+F 80
+T 8
+F 90
+D 100 340
+U
+N 3 8 0
+F 90
+P wifi
+D 300 400
+U
+F 60
+P wifi_more
+D 100 240
+U
+F 60
+P away
+D 184 320
+U
+N 3 8 0
+F 60
+P forgotten
+B
+F 60
+A 192.168.1.20
+E 1
+T 8
+F 60
+D 184 360
+M 184 100 300
+U
+F 90
+D 100 330
+U
+F 60
+P server

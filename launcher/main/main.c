@@ -241,16 +241,27 @@ static void assistant_start(void)
     size_t n = sizeof ui_server;
     if (!store || nvs_get_str(store, "server", ui_server, &n) != ESP_OK) ui_server[0] = 0;
     strcpy(kept_server, ui_server);
+    static talk_place_t p;
+    n = sizeof p;
+    if (!store || nvs_get_blob(store, "place", &p, &n) != ESP_OK || n != sizeof p) memset(&p, 0, sizeof p);
+    p.url[sizeof p.url - 1] = p.token[sizeof p.token - 1] = p.ssid[sizeof p.ssid - 1] = 0;
+    ui_anywhere = p.url[0];
     talk_start(psram);
-    talk_server(ui_server);
+    talk_server(ui_server, &p);
     ui_talk = talk_ask;
 }
 static void assistant(void) // passes news both ways
 {
+    static talk_place_t p;
     talk_read(&talk);
+    talk_network(net.state == NET_ON ? net.ssid : "");
+    if (!ui_busy() && talk_found(&p)) {
+        ui_anywhere = p.url[0];
+        if (store) { if (p.url[0]) nvs_set_blob(store, "place", &p, sizeof p); else nvs_erase_key(store, "place"); nvs_commit(store); }
+    }
     if (!strcmp(ui_server, kept_server) || ui_busy()) return;
     strcpy(kept_server, ui_server);
-    talk_server(ui_server);
+    talk_server(ui_server, 0);
     if (!store) return;
     if (ui_server[0]) nvs_set_str(store, "server", ui_server); else nvs_erase_key(store, "server");
     nvs_commit(store);
@@ -258,20 +269,23 @@ static void assistant(void) // passes news both ways
 static int utc_offset = UTC_OFFSET * 3600;
 static void online_start(void) // the network, the town and the time zone from last time
 {
+    static logins_t all;
     login_t l = { 0 };
     town_t t = { 0 };
-    size_t n = sizeof l;
+    size_t n = sizeof all;
     if (store) {
-        if (nvs_get_blob(store, "wifi", &l, &n) != ESP_OK || n != sizeof l) memset(&l, 0, sizeof l);
+        if (nvs_get_blob(store, "logins", &all, &n) != ESP_OK || n != sizeof all || !logins_sound(&all)) memset(&all, 0, sizeof all);
+        n = sizeof l; // launchers before 1.1.5 know one network, and may have chosen another one since
+        if (nvs_get_blob(store, "wifi", &l, &n) == ESP_OK && n == sizeof l && l.ssid[0] && memchr(l.ssid, 0, sizeof l.ssid) && memchr(l.password, 0, sizeof l.password)) logins_first(&all, &l);
         n = sizeof t;
         if (nvs_get_blob(store, "town", &t, &n) == ESP_OK && n == sizeof t) { place = t; ui_fahrenheit = t.fahrenheit; }
         int32_t o;
         if (nvs_get_i32(store, "offset", &o) == ESP_OK) utc_offset = o;
     }
-    net.state = !ui_settings().wifi ? NET_OFF : l.ssid[0] ? NET_JOINING : NET_IDLE;
+    net.state = !ui_settings().wifi ? NET_OFF : all.n ? NET_JOINING : NET_IDLE;
     net_zone(ui_settings().zone);
     net_look_daily(ui_settings().look);
-    net_start(&l, &place, utc_offset);
+    net_start(&all, &place, utc_offset);
 }
 static void restart(void)
 {
@@ -319,8 +333,8 @@ static void online(bool resting) // passes news both ways
         utc_offset = o;
     }
     if (!store) return;
-    login_t l;
-    if (net_login(&l)) { nvs_set_blob(store, "wifi", &l, sizeof l); nvs_commit(store); }
+    static logins_t l;
+    if (net_logins(&l)) { nvs_set_blob(store, "logins", &l, sizeof l); nvs_set_blob(store, "wifi", &l.login[0], sizeof l.login[0]); nvs_commit(store); } // the second for an older launcher, should this one be replaced by it
     town_t p = place;
     p.fahrenheit = ui_fahrenheit;
     if (first) { kept = p; first = false; }
