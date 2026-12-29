@@ -3,6 +3,7 @@
 #include "glass.h"
 #include "online.h"
 #include "shelf.h"
+#include "talk.h"
 #include "assets.h"
 
 typedef struct {
@@ -21,12 +22,16 @@ typedef struct {
 typedef struct { uint8_t wall, wifi, bt, bell, lamps, brightness, volume; uint8_t old_dice[6];
     uint8_t dim, off, off_usb, raise, twelve, zone, look; } settings_t; // what is worth remembering. Only add at the end. bt: no longer used. old_dice: from when the dice were part of the launcher
 #define MAX_KNOWN 32
-typedef struct { struct { char id[13]; uint8_t hidden; } app[MAX_KNOWN]; } order_t; // the apps in the order of the sheet, also those of a card that is not in. The launcher's own are "#0" to "#8"
+typedef struct { struct { char id[13]; uint8_t hidden; } app[MAX_KNOWN]; } order_t; // the apps in the order of the sheet, also those of a card that is not in. The launcher's own are "#0" to "#9"
 
 extern env_t env;
 extern net_t net;          // set by the network code
 extern town_t place;       // the chosen town, kept over a restart by main.c
 extern bool ui_fahrenheit;
+extern talk_t talk;         // set by the assistant's code
+extern char ui_server[TALK_SERVER]; // the address of its server, kept over a restart by main.c
+extern void (*ui_talk)(int what); // what the person wants of it, see talk.h
+bool ui_talking(void);             // it listens, thinks or speaks: the screen stays on
 bool ui_init(const void *assets, const void *letters, void *(*alloc)(size_t)); // assets.bin and keys.bin, readable for good
 scene_t *ui_scene(void);
 void ui_load(const settings_t *s);

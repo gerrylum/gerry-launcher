@@ -2,10 +2,10 @@
 
 A glass-style, gesture-driven launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 **V2**.
 
-- `launcher/`: the firmware, version 1.0.0. It loads apps from the memory card and updates itself over Wi-Fi. See [its README](launcher/README.md) for use and building.
+- `launcher/`: the firmware, version 1.1.0. It loads apps from the memory card, updates itself over Wi-Fi, and has an Assistant that answers spoken questions through a voice server at home. See [its README](launcher/README.md) for use and building.
 - `sdk/`: what apps are built against, with an example. See [its README](sdk/README.md).
 - `apps/dice/`: the dice roller, the first app for the card. Build it with `python sdk/build.py apps/dice`.
 - `mockup/`: the browser version of the interface. Open `index.html`.
 - `benchmark/`: the earlier rendering speed test. See [its README](benchmark/README.md).
 
-Ready-to-flash `.bin` files are under [Releases](https://github.com/gerrylum/gerry-launcher/releases), where boards also look for updates. Build the firmware with ESP-IDF 5.5.1: `cd launcher && idf.py build`.
+Ready-to-flash `.bin` files are under [Releases](https://github.com/gerrylum/gerry-launcher/releases), where boards also look for updates. Build the firmware with ESP-IDF 5.5.1: `git submodule update --init`, then `cd launcher && idf.py build`.

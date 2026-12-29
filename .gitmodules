@@ -1,0 +1,4 @@
+[submodule "launcher/components/opus/opus"]
+	path = launcher/components/opus/opus
+	url = https://github.com/xiph/opus.git
+	shallow = true

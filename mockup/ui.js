@@ -46,6 +46,7 @@ const G={ // 24-unit glyphs
   calendar:c=>{c.beginPath();c.roundRect(4,5,16,15,3.500);c.stroke();c.stroke(new Path2D('M4.500 10h15M8.500 3v3.500M15.500 3v3.500'))},
   dice:c=>{c.stroke(new Path2D('M12 2.8l8 4.600v9.200l-8 4.600-8-4.600V7.400ZM12 7.600l-4.800 7.800h9.600ZM12 2.800v4.800M4 7.400l3.200 8M20 7.400l-3.200 8M4 16.600l3.200-1.200M20 16.600l-3.200-1.200'))},
   settings:c=>{c.stroke(new Path2D('M4 7.500h8M18 7.500h2M4 16.500h2M12 16.500h8'));for(const [x,y] of [[15,7.500],[9,16.500]]){c.beginPath();c.arc(x,y,2.700,0,7);c.stroke()}},
+  assistant:c=>{c.stroke(new Path2D('M7.500 4h9a4.200 4.200 0 0 1 4.200 4.200v4.600a4.200 4.200 0 0 1-4.200 4.200h-4.300l-4.200 3.600V17h-.5a4.200 4.200 0 0 1-4.200-4.200V8.200A4.200 4.200 0 0 1 7.500 4ZM8.600 9.800v1.400M12 8.200v4.600M15.400 9.800v1.400'))},
   wifi:c=>{c.stroke(new Path2D('M3.500 9.500a12.500 12.500 0 0 1 17 0M6.800 13.200a7.800 7.800 0 0 1 10.400 0'));c.beginPath();c.arc(12,17.200,1.900,0,7);c.fill()},
   bt:c=>c.stroke(new Path2D('M7 8l10 8-5 4.500v-17L17 8 7 16')),
   bell:c=>{c.fill(new Path2D('M12 3.500a5.800 5.800 0 0 0-5.800 5.800c0 4.500-1.700 6-1.700 7.200h15c0-1.200-1.700-2.700-1.700-7.200A5.800 5.800 0 0 0 12 3.500Z'));c.stroke(new Path2D('M10.300 19.800h3.400'))},
@@ -67,7 +68,7 @@ const SKY={ // layers of the weather pictures, 24-unit glyphs. Each is one colou
   fog:c=>c.stroke(new Path2D('M5 9h11M8 13h12M4.500 17h13'))};
 const APPS=[['music','Music','#ff5470','#c81e4e'],['weather','Weather','#4db8ff','#1668d6'],['timer','Timer','#ffb14a','#ee6a1f'],
   ['activity','Activity','#4fe0a8','#0c9a78'],['lights','Lights','#ffd95e','#f0a114'],['voice','Voice','#ff8b6b','#d9402f'],
-  ['calendar','Calendar','#f6f7f9','#ccd3dc'],['level','Level','#46d5d8','#0c8796'],['settings','Settings','#8b95a5','#4a5361'],['dice','Dice','#b78cff','#5a2fcf']]
+  ['calendar','Calendar','#f6f7f9','#ccd3dc'],['level','Level','#46d5d8','#0c8796'],['settings','Settings','#8b95a5','#4a5361'],['assistant','Assistant','#7f9dff','#3c44dc'],['dice','Dice','#b78cff','#5a2fcf']]
   .map(([id,name,a,b])=>({id,name,a,b,tint:[...[1,3,5].map(i=>parseInt(b.slice(i,i+2),16)*.22+6|0),.66]}));
 function sprite(id,w,h,f){const c=mk(w,h);f(c);spr[id]={id,w,h,d:c.getImageData(0,0,w,h).data}}
 function bakeIcons(){
@@ -113,7 +114,7 @@ const CARDS=[
   ()=>{D.sprite('c1i',spr.fair72,58,57,72);D.text('c1t','18°',104,46,50,600);D.text('c1d','Light wind',104,86,21,500,WHITE,.8);D.text('c1h','H 21',312,42,21,600,WHITE,1,2);D.text('c1l','L 12',312,72,21,500,WHITE,.7,2)},
   ()=>{D.sprite('c2i',spr.art,60,57,80);D.text('c2t','Night Ferry',114,36,25,600);D.text('c2a','Ona Vale',114,64,21,500,WHITE,.75);D.rr('c2b',116,86,196,6,3,WHITE,.25);D.rr('c2p',116,86,196*st.song/212,6,3,WHITE,.95)},
   ()=>{RINGS.forEach(([f,c],i)=>{D.arc('c3b'+i,60,57,36-i*12,4.5,1,c,.22);D.arc('c3r'+i,60,57,36-i*12,4.5,f,c)});D.text('c3a','6,540 steps',116,40,25,600);D.text('c3c','82% of today’s goal',116,72,21,500,WHITE,.78)}];
-const ICON=74,CX=[76,184,292],SLOT=[3,1,2,4,5,6,7,8,9,0]; // place of each app in the sheet; the first three are on the home screen
+const ICON=74,CX=[76,184,292],SLOT=[4,2,3,5,6,7,8,9,10,1,0]; // place of each app in the sheet; the first three are on the home screen
 const SHEET=p=>({x:mix(14,8,p),y:mix(338,8,p),w:mix(340,352,p),h:mix(100,432,p),r:50});
 const iconPos=(i,p)=>[CX[SLOT[i]%3],mix(388,56,p)+(SLOT[i]/3|0)*mix(138,104,p)],iconSize=p=>mix(ICON,64,clamp(p,0,1));
 
@@ -165,6 +166,8 @@ const VIEW={
     for(let i=1;i<=n;i++){const c=(f+i-1)%7,r=(f+i-1)/7|0,X=46+c*46,Yy=172+r*(f+n>35?41:47),t=i===d.getDate();if(t)D.rr('cd',X-19,Yy-19,38,38,19,rgb(232,66,50));D.text('cn'+i,''+i,X,Yy,22,t?700:500,WHITE,c>4&&!t?.65:1,1)}},
   level(){D.arc('v0',W/2,216,126,2,1,WHITE,.35);D.arc('v1',W/2,216,46,1.5,1,WHITE,.7);const x=S.bubx.x*86,y=S.buby.x*86;D.glass('bub',W/2+x-40,216+y-40,80,80,40,[150,250,235,.6]);
     const a=Math.round(Math.hypot(...st.tilt)*30);D.text('vd',a?a+'°':'Level',W/2,376,30,700,a?WHITE:rgb(120,240,200),1,1)},
+  assistant(){D.text('q1','Ask me anything',W/2,160,30,700,WHITE,1,1);D.text('q2','Tap, then just speak. Answers',W/2,206,21,500,WHITE,.8,1);D.text('q3','come from your own voice server.',W/2,234,21,500,WHITE,.8,1);
+    D.text('q4','Tap to ask',W/2,330,20,600,WHITE,.85,1);D.rr('qb',150,348,68,68,34,WHITE,.95);D.sprite('qm',spr['voice-k'],184,382,38)},
   settings(){D.text('s0','Wallpaper',30,104,24,600);WALLS.forEach((w,i)=>{const x=28+i*106,s=thumb(i);D.sprite('sw'+i,s,x+50,184,100);if(st.wall===i)D.rr('ss'+i,x+36,256,28,7,3.5,WHITE);hit(x,120,100,150,{tap:(X,Y)=>{if(st.wall!==i)wall.reveal(i,X,Y)}})});
     slider('sb','sun',300,st.bri,v=>st.bri=v);D.text('sl','Brightness',W/2,384,20,600,WHITE,.8,1)}};
 function thumb(i){const id='th'+i;if(!spr[id]){const w=bakeWall(WALLS[i]),c=mk(W,H),im=c.createImageData(W,H);new Uint32Array(im.data.buffer).set(w.bg);c.putImageData(im,0,0);sprite(id,100,122,k=>{k.beginPath();k.roundRect(0,0,100,122,24);k.clip();k.drawImage(c.canvas,0,0,100,122)})}return spr[id]}

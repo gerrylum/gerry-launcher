@@ -1,0 +1,25 @@
+// The assistant: asks a voice server at home and plays its answer. ui.c shows what is in here; talk.c fills it in.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+
+enum { TALK_IDLE, TALK_JOINING, TALK_LISTENING, TALK_THINKING, TALK_SPEAKING, TALK_FAILED };
+#define TALK_SERVER 48
+typedef struct {
+    int state;
+    float level;       // of the microphone, 0 to 1
+    char heard[200];   // the question as the server understood it
+    char said[1200];   // the answer so far
+    int now;           // where the sentence that is being spoken begins in it
+    const char *why;   // it failed
+} talk_t;
+enum { ASK_START, ASK_SEND, ASK_STOP, ASK_LEAVE }; // listen to a question; that was all of it; never mind; the app was closed
+
+void talk_start(void *(*alloc)(size_t));
+void talk_server(const char *address);  // like 192.168.1.20 or 192.168.1.20:8003, "" is none
+void talk_ask(int what);                // from the screens, never waits
+bool talk_read(talk_t *out);            // copies the state if it changed since the last call
+// talk_read.c: the server's messages
+enum { HEARD_NOTHING, HEARD_HELLO, HEARD_QUESTION, HEARD_START, HEARD_SENTENCE, HEARD_STOP };
+int talk_message(const char *json, char *text, size_t size); // text: the session, the question or the sentence
+bool talk_place(const char *json, char *url, size_t nurl, char *token, size_t ntoken); // where to connect to

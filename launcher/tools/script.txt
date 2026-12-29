@@ -48,7 +48,7 @@ M 184 60 200
 U
 F 80
 S home2
-D 184 388
+D 292 388
 F 5
 S press
 U
