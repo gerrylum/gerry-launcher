@@ -275,7 +275,7 @@ static void online_start(void) // the network, the town and the time zone from l
     size_t n = sizeof all;
     if (store) {
         if (nvs_get_blob(store, "logins", &all, &n) != ESP_OK || n != sizeof all || !logins_sound(&all)) memset(&all, 0, sizeof all);
-        n = sizeof l; // launchers before 1.1.6 know one network, and may have chosen another one since
+        n = sizeof l; // launchers before 1.1.5 know one network, and may have chosen another one since
         if (nvs_get_blob(store, "wifi", &l, &n) == ESP_OK && n == sizeof l && l.ssid[0] && memchr(l.ssid, 0, sizeof l.ssid) && memchr(l.password, 0, sizeof l.password)) logins_first(&all, &l);
         n = sizeof t;
         if (nvs_get_blob(store, "town", &t, &n) == ESP_OK && n == sizeof t) { place = t; ui_fahrenheit = t.fahrenheit; }
