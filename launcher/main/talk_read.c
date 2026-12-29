@@ -46,3 +46,17 @@ bool talk_place(const char *json, char *url, size_t nurl, char *token, size_t nt
     if (strpbrk(token, "\r\n")) token[0] = 0; // goes into a header
     return json_string(json_member(w, "url"), url, nurl) && (!strncmp(url, "ws://", 5) || !strncmp(url, "wss://", 6)) && !strpbrk(url, "\r\n ");
 }
+#define PIECE 480 // 20 ms
+void talk_louder(louder_t *l, short *s, int n)
+{
+    for (int at = 0; at < n; at += PIECE) {
+        const int m = n - at < PIECE ? n - at : PIECE;
+        float top = 0;
+        for (int i = 0; i < m; i++) { float v = s[at + i] < 0 ? -(float)s[at + i] : s[at + i]; if (v > top) top = v; }
+        l->peak = top > l->peak * .995f ? top : l->peak * .995f; // forgets a loud moment within seconds
+        float want = l->peak > 410 ? 16384 / l->peak : 40;       // half of full scale, at most 40 times louder
+        const float from = l->gain, to = want < from ? want : from + (want - from) * .15f; // down at once, up gently
+        for (int i = 0; i < m; i++) { float v = s[at + i] * (from + (to - from) * i / m); s[at + i] = v > 32767 ? 32767 : v < -32767 ? -32767 : (short)v; }
+        l->gain = to;
+    }
+}

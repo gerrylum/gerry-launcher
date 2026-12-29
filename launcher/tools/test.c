@@ -95,7 +95,7 @@ static bool few(void) { return left-- > 0; }
 void ui_open(int);
 static const char SAY[] = "Right now the moon is about 384 thousand kilometres away. It moves on an oval path, so the distance changes from day to day. At its closest it comes within 357 thousand kilometres, and at its farthest it is about 407 thousand away. "
     "That is why some full moons look a little larger. Do you want to know when the next one is? Donaudampfschifffahrtsgesellschaftskapitaensmuetze is a word without a place to break.";
-static int reading(void) // the messages of the voice server
+static int reading(void) // the messages of the voice server, and what is sent to it
 {
     static const struct { const char *json; int what; const char *text; } M[] = {
         { "{\"type\":\"hello\",\"version\":1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\",\"sample_rate\":24000},\"session_id\":\"ab-12\"}", HEARD_HELLO, "ab-12" },
@@ -109,6 +109,15 @@ static int reading(void) // the messages of the voice server
     for (int i = 0; i < (int)(sizeof M / sizeof *M); i++) if (talk_message(M[i].json, t, sizeof t) != M[i].what || strcmp(t, M[i].text)) { printf("message %d: \"%s\"\n", i, t); bad++; }
     if (!talk_place("{\"server_time\":{\"timestamp\":1},\"firmware\":{\"url\":\"\"},\"websocket\":{\"url\":\"ws://192.168.1.20:8000/xiaozhi/v1/\",\"token\":\"\"}}", u, 100, k, 40) || strcmp(u, "ws://192.168.1.20:8000/xiaozhi/v1/") || k[0]) bad++, puts("place");
     if (talk_place("{\"websocket\":{\"url\":\"http://x/\"}}", u, 100, k, 40) || talk_place("{}", u, 100, k, 40) || talk_place("<html>", u, 100, k, 40)) bad++, puts("no place");
+    static const struct { int in, lowest, highest; } L[] = { { 0, 0, 0 }, { 30, 1000, 1300 }, { 300, 11000, 13000 }, { 3000, 15000, 17000 }, { 32767, 16000, 32767 } };
+    for (int k = 0; k < 5; k++) { // a steady tone of this height, for 3 seconds
+        louder_t l = { 1, 0 };
+        static short s[1440];
+        int top = 0;
+        for (int i = 0; i < 50; i++) { for (int j = 0; j < 1440; j++) s[j] = j / 40 % 2 ? L[k].in : -L[k].in; talk_louder(&l, s, 1440); }
+        for (int j = 0; j < 1440; j++) if (abs(s[j]) > top) top = abs(s[j]);
+        if (top < L[k].lowest || top > L[k].highest) bad++, printf("louder: %d became %d\n", L[k].in, top);
+    }
     printf("messages: %d wrong\n", bad);
     return bad;
 }
@@ -126,7 +135,7 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (rand() % 6 == 0) { extern void ui_page(int); ui_page(7 + rand() % 9); }
         if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 8 + rand() % 3, .name = "1.1.0", .note = { "One", "Two" } }, .why = "Why" };
         if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 10, 10 }[rand() % 5]; if (a < 10 || card.n) ui_open(a); }
-        if (rand() % 5 == 0) { talk.state = rand() % 6; talk.level = rand() % 100 / 100.f; talk.why = "The server hung up."; const char *a = SAY + rand() % 200; strcpy(talk.heard, rand() % 3 ? "How far away is the moon right now?" : ""); strcpy(talk.said, rand() % 3 ? a : ""); talk.now = talk.said[0] ? rand() % strlen(a) : 0; strcpy(ui_server, rand() % 5 ? "192.168.1.20" : ""); }
+        if (rand() % 5 == 0) { talk.state = rand() % 6; talk.level = rand() % 100 / 100.f; talk.why = "The server hung up."; talk.replay = rand() % 2; const char *a = SAY + rand() % 200; strcpy(talk.heard, rand() % 3 ? "How far away is the moon right now?" : ""); strcpy(talk.said, rand() % 3 ? a : ""); talk.now = talk.said[0] ? rand() % strlen(a) : 0; strcpy(ui_server, rand() % 5 ? "192.168.1.20" : ""); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
         for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; deliver(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
@@ -189,7 +198,7 @@ int main(int c, char **v)
         if (cmd == 'V') { net.update = (update_t){ .state = (int)a[0], .percent = (int)a[1], .release = { .version = (int)a[2] + 1, .name = "1.1.0", .note = { "Settings scroll, with more to choose", "New launchers install over Wi-Fi" } }, .why = "The download broke off." }; }
         if (cmd == 'C') { place.name[0] = 0; net.has_weather = false; }
         if (cmd == 'W') { net.has_weather = true; net.weather.code = (int)a[0]; net.weather.day = a[1] > 0; net.weather.temp = a[2]; }
-        if (cmd == 'Q') { talk.state = (int)a[0]; talk.level = a[1]; talk.why = "The server didn\2t answer."; strcpy(talk.heard, a[2] > 0 ? "How far away is the moon right now?" : ""); talk.said[0] = 0; talk.now = 0; if (a[2] > 1) { snprintf(talk.said, sizeof talk.said, "%s", SAY); talk.now = a[2]; } }
+        if (cmd == 'Q') { talk.state = (int)a[0]; talk.level = a[1]; talk.why = a[2] < 0 ? "I didn\2t catch that." : "The server didn\2t answer."; talk.replay = a[2] < 0; strcpy(talk.heard, a[2] > 0 ? "How far away is the moon right now?" : ""); talk.said[0] = 0; talk.now = 0; if (a[2] > 1) { snprintf(talk.said, sizeof talk.said, "%s", SAY); talk.now = a[2]; } }
         if (cmd == 'A') { char w[TALK_SERVER] = ""; sscanf(line, "A %47s", w); strcpy(ui_server, w); }
         if (cmd == 'P') { char n[80]; sscanf(line, "P %79s", n); snprintf(path0, sizeof path0, "%s/%s.ppm", v[3], n); ppm(path0); }
         if (cmd != 'S') continue;

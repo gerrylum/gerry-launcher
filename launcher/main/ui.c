@@ -291,7 +291,7 @@ static void digit(int id, int d, float x, float y)
 /* ---------- things to touch ---------- */
 enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_TIMER, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
        H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG,
-       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM, H_TALK, H_SERVER };
+       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM, H_TALK, H_REPLAY, H_SERVER };
 typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t hits_[48];
 static int nhits;
@@ -1340,6 +1340,11 @@ static void view_talk(void)
         float h = 12 + clampf(loud * 1.9f, 0, 1) * (1 - fabsf(i - 5.f) / 8) * (40 + 110 * wave);
         rr(V0 + 4 + i, 184 - 5 + (i - 5) * 24, 190 - h / 2, 10, h, 5, i % 3 == 1 ? RGB(150, 170, 255) : WHITE, state == TALK_LISTENING ? .95f : .35f);
     }
+    else if (talk.replay && state != TALK_THINKING) {
+        text(V0 + 1, "Hear how you sounded", SCR_W / 2, 142, F24_6, WHITE, 1, 1);
+        text(V0 + 2, "This is what your server got.", SCR_W / 2, 178, F21_5, WHITE, .8f, 1);
+        if (state != TALK_SPEAKING) pill(V0 + 3, "Play it", 104, 210, 160, 50, false, H_REPLAY, 0);
+    }
     else if (state != TALK_THINKING) {
         text(V0 + 1, "Ask me anything", SCR_W / 2, 160, F30_7, WHITE, 1, 1);
         text(V0 + 2, "Tap, then just speak. Answers", SCR_W / 2, 206, F21_5, WHITE, .8f, 1);
@@ -1756,6 +1761,7 @@ static void tap(const hit_t *h)
     case H_DAILY: st.look = !st.look; break;
     case H_SERVER: open_keys(KEYS_SERVER); break;
     case H_TALK: talk_to(talk.state == TALK_LISTENING ? ASK_SEND : ui_talking() ? ASK_STOP : ASK_START); break;
+    case H_REPLAY: talk_to(ASK_REPLAY); break;
     case H_SYSTEM: if (ui_system) ui_system(h->i); break;
     case H_LOOK: if (ui_card_look) ui_card_look(); break;
     case H_OWN: case H_OWN_DRAG: if (own_runs() && run.a->tap) run.a->tap(h->i); break;

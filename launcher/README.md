@@ -1,12 +1,12 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-Version 1.1.0 adds the Assistant: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Version 1.1.1 makes the Assistant understand quiet voices. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
 From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 only finds 1.0.0, which it shows as "Version 9"; the next one comes after that. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
 
-- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.0-start.bin 0x10000 glass-launcher-1.1.0-update.bin`. Both files are needed.
-- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.0.bin`. This resets the saved settings, the Wi-Fi password included.
+- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.1-start.bin 0x10000 glass-launcher-1.1.1-update.bin`. Both files are needed.
+- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.1.bin`. This resets the saved settings, the Wi-Fi password included.
 
 If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Once a launcher was installed over Wi-Fi, only use the full file at 0x0 with the cable: the board may be running from the other half of its memory, and then the file at 0x10000 is not the one that starts.
 
@@ -22,7 +22,7 @@ If the port does not connect, hold BOOT while plugging in the USB cable, then tr
 - Settings, Apps: choose which apps show and in what order, the launcher's own ones too. The first three are on the home screen. An app of the card can have its saved data cleared.
 - Factory reset erases everything the board remembers, the Wi-Fi password included. The memory card stays as it is.
 - Keyboard: touch near a letter and it jumps up large, slide to correct, lift to type. Lifting above the letters types nothing. "Aa" once is one capital, twice is all capitals. Tap "123" for the numbers page, or hold it, slide to a character and lift to come straight back. Holding "Del" keeps deleting.
-- Assistant: tap, ask, and pause: it hears when you are done, or tap again to send at once. The answer is spoken and shown. Tap while it thinks or speaks to stop it. Swipe the text to read all of it. It remembers the conversation until you leave the app or do not ask anything for a while. It uses your own voice server, see below. With Sounds off or the volume at zero, answers are only shown.
+- Assistant: tap, ask, and pause: it hears when you are done, or tap again to send at once. The answer is spoken and shown. Tap while it thinks or speaks to stop it. Swipe the text to read all of it. If it did not catch what you said, Play it lets you hear what the server got. It remembers the conversation until you leave the app or do not ask anything for a while. It uses your own voice server, see below. With Sounds off or the volume at zero, answers are only shown.
 - Weather: tap the temperature for °F or °C, and the town name to change the town.
 - Memory card: FAT32, 32 GB or less. Apps are single files in a folder named `apps`. Up to twelve show up. The very first goes to the front of the home screen, later ones to the end. A card may be put in or taken out at any time. Settings, Card says what is on it and what is wrong with files that do not show up.
 - Dice (on the card): tap to roll, or shake the board. Drag on the tray to push the dice around. The left button picks the kind (d4 to d20) and number (1 to 6) of dice, or Percentile: two ten-sided dice, one with 00 to 90 and one with 0 to 9, for 1 to 100 (00 and 0 is 100). The right button picks the look, with your own colours and lettering under Mine. The choice is saved. Every bounce makes a knock: the Sounds switch and the volume slider are in the controls (swipe down on the home screen).

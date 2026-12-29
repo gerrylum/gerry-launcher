@@ -12,8 +12,9 @@ typedef struct {
     char said[1200];   // the answer so far
     int now;           // where the sentence that is being spoken begins in it
     const char *why;   // it failed
+    bool replay;       // the question that was not understood can be played
 } talk_t;
-enum { ASK_START, ASK_SEND, ASK_STOP, ASK_LEAVE }; // listen to a question; that was all of it; never mind; the app was closed
+enum { ASK_START, ASK_SEND, ASK_STOP, ASK_LEAVE, ASK_REPLAY }; // listen to a question; that was all of it; never mind; the app was closed; play what was sent
 
 void talk_start(void *(*alloc)(size_t));
 void talk_server(const char *address);  // like 192.168.1.20 or 192.168.1.20:8003, "" is none
@@ -23,3 +24,5 @@ bool talk_read(talk_t *out);            // copies the state if it changed since 
 enum { HEARD_NOTHING, HEARD_HELLO, HEARD_QUESTION, HEARD_START, HEARD_SENTENCE, HEARD_STOP };
 int talk_message(const char *json, char *text, size_t size); // text: the session, the question or the sentence
 bool talk_place(const char *json, char *url, size_t nurl, char *token, size_t ntoken); // where to connect to
+typedef struct { float gain, peak; } louder_t;  // starts as { 1, 0 }
+void talk_louder(louder_t *l, short *s, int n); // brings a quiet voice up to a level that servers understand
