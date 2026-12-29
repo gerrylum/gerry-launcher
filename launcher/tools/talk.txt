@@ -1,4 +1,4 @@
-# The assistant. Q: state, level, 0: nothing heard yet, 1: a question, more: an answer that is being spoken from there on. A: server address. Q1 and Q4 follow a tap, as talk.c would answer.
+# The assistant. Q: state, level, 0: nothing heard yet, -1: nor later, so it can be played, 1: a question, more: an answer that is being spoken from there on. A: server address. Q1 and Q4 follow a tap, as talk.c would answer.
 F 80
 A
 T 9
@@ -54,6 +54,15 @@ P talk_scrolled
 Q 5 0 0
 F 40
 P talk_failed
+Q 5 0 -1
+F 40
+P talk_replay
+D 184 235
+U
+F 5
+Q 4 0 -1
+F 40
+P talk_replaying
 T 8
 F 60
 D 184 360

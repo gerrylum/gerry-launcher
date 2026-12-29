@@ -48,6 +48,10 @@ static int out_n, out_at;
 static char id[18], session[64], used[TALK_SERVER];
 static int64_t since, voice_at;         // when this state began; when the server last heard somebody
 static bool all_said;
+static louder_t loud;
+#define KEPT 80000                      // 25 seconds of sound for the server
+static uint8_t *kept;                   // what was sent: a length in two bytes, then the sound, and so on
+static int kept_n, kept_at = -1;        // -1: it is not being played
 
 /* ---------- called from the screens ---------- */
 bool talk_read(talk_t *o)
@@ -76,7 +80,7 @@ static void hang_up(void)
     in_n = 0;
     session[0] = 0;
 }
-static void quiet(void) { speaker_listen(false); speaker_hush(); out_n = out_at = 0; }
+static void quiet(void) { speaker_listen(false); speaker_hush(); out_n = out_at = 0; kept_at = -1; }
 static void fail(const char *why)
 {
     ESP_LOGW(TAG, "%s", why);
@@ -202,7 +206,7 @@ static void begin(void)
     int64_t t = esp_timer_get_time();
     const bool interrupts = now.state == TALK_SPEAKING || now.state == TALK_THINKING;
     quiet();
-    SET(now.state = TALK_JOINING; now.why = 0; now.heard[0] = now.said[0] = 0; now.now = 0);
+    SET(now.state = TALK_JOINING; now.why = 0; now.heard[0] = now.said[0] = 0; now.now = 0; now.replay = false);
     since = t;
     // After two silent minutes the server says goodbye, so a new call comes before that. A changed address needs one too
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -215,13 +219,16 @@ static void begin(void)
             if (why) { if (wants_out()) { hang_up(); go(TALK_IDLE); } else fail(why); return; }
             go_on = 1;
         } else if (interrupts) { char s[100]; snprintf(s, sizeof s, "{\"session_id\":\"%s\",\"type\":\"abort\"}", session); tell(s); }
-        if (microphone("start")) break;
+        // "start" makes the server take the silence before the question for a question. "detect" without a word ends that: now it waits for a voice
+        if (microphone("start") && microphone("detect")) break;
         hang_up();
         if (go_on) { fail("The connection broke."); return; }
     }
     if (wants_out()) { go(TALK_IDLE); return; }
     opus_encoder_ctl(enc, OPUS_RESET_STATE);
     all_said = false;
+    kept_n = 0;
+    loud = (louder_t){ 1, 0 };
     speaker_listen(true);
     since = esp_timer_get_time();
 }
@@ -229,7 +236,9 @@ static void hear(void) // sends what the microphone picked up
 {
     uint8_t packet[400];
     while (speaker_heard(pcm, FRAME)) {
+        talk_louder(&loud, pcm, FRAME);
         int n = opus_encode(enc, pcm, FRAME, packet, sizeof packet);
+        if (n > 0 && kept_n + 2 + n <= KEPT) { kept[kept_n] = n >> 8; kept[kept_n + 1] = n; memcpy(kept + kept_n + 2, packet, n); kept_n += 2 + n; } // before it is sent, which scrambles it
         if (n > 0 && esp_transport_ws_send_raw(link_, WS_TRANSPORT_OPCODES_BINARY | WS_TRANSPORT_OPCODES_FIN, (char *)packet, n, 2000) < 0) { fail("The connection broke."); return; }
         if (now.state == TALK_JOINING) go(TALK_LISTENING);
         float l = speaker_loudness();
@@ -285,18 +294,41 @@ static void pump(void)
     if (state == TALK_JOINING || state == TALK_LISTENING) hear();
     if (state == TALK_JOINING && t - since > 3 * SECOND) fail("The microphone didn\2t start.");
     if (state == TALK_LISTENING && t - since > 25 * SECOND && now.state == state) { speaker_listen(false); microphone("stop"); go(TALK_THINKING); }
-    if (state == TALK_THINKING && now.state == state && t - since > (now.heard[0] ? 90 : 10) * SECOND) fail(now.heard[0] ? "The answer took too long." : "I didn\2t catch that.");
+    if (state == TALK_THINKING && now.state == state && t - since > (now.heard[0] ? 90 : 10) * SECOND) {
+        const bool deaf = !now.heard[0];
+        fail(deaf ? "I didn\2t catch that." : "The answer took too long.");
+        if (deaf && kept_n) SET(now.replay = true);
+    }
     if (state == TALK_IDLE && t - since > 100 * SECOND) hang_up();
+}
+static void replay(void) // plays on, a piece at a time
+{
+    if (out_at < out_n) out_at += speaker_say(out + out_at, out_n - out_at);
+    if (out_at < out_n) return;
+    if (kept_at + 2 > kept_n) { if (!all_said) { all_said = true; speaker_said(); } return; }
+    const int n = kept[kept_at] << 8 | kept[kept_at + 1], got = opus_decode(dec, kept + kept_at + 2, n, out, MOST, 0);
+    kept_at += 2 + n;
+    out_at = 0; out_n = got > 0 ? got : 0;
 }
 static void do_(int what)
 {
     const int state = now.state;
     if (what == ASK_START) { begin(); return; }
     if (what == ASK_SEND && state == TALK_LISTENING) { hear(); if (now.state != state) return; speaker_listen(false); if (microphone("stop")) go(TALK_THINKING); else fail("The connection broke."); return; }
+    if (what == ASK_REPLAY && now.replay && (state == TALK_IDLE || state == TALK_FAILED)) {
+        quiet();
+        hang_up();
+        opus_decoder_ctl(dec, OPUS_RESET_STATE);
+        all_said = false;
+        kept_at = 0;
+        go(TALK_SPEAKING);
+        return;
+    }
     if (what != ASK_STOP && what != ASK_LEAVE) return;
     if (link_ && (state == TALK_SPEAKING || state == TALK_THINKING)) tell("{\"type\":\"abort\"}");
     quiet();
     if (what == ASK_LEAVE || state == TALK_JOINING || state == TALK_LISTENING) hang_up(); // also makes the server forget a half question
+    if (what == ASK_LEAVE) SET(now.replay = false);
     if (what == ASK_LEAVE || state != TALK_IDLE) go(TALK_IDLE);
 }
 static void task(void *arg)
@@ -304,7 +336,7 @@ static void task(void *arg)
     for (;;) {
         int what;
         if (xQueueReceive(box, &what, link_ || now.state == TALK_SPEAKING ? 0 : portMAX_DELAY)) do_(what);
-        if (link_) pump(); else if (now.state == TALK_SPEAKING) vTaskDelay(pdMS_TO_TICKS(20));
+        if (link_) pump(); else if (now.state == TALK_SPEAKING) { if (kept_at >= 0) replay(); vTaskDelay(pdMS_TO_TICKS(20)); }
         if (now.state == TALK_SPEAKING && all_said && out_at >= out_n && !speaker_saying()) go(TALK_IDLE);
     }
 }
@@ -316,9 +348,9 @@ void talk_start(void *(*alloc)(size_t))
     lock = xSemaphoreCreateMutex();
     enc = alloc(opus_encoder_get_size(1));
     dec = alloc(opus_decoder_get_size(1));
-    in = alloc(PACKET); pcm = alloc(FRAME * 2); out = alloc(MOST * 2);
+    in = alloc(PACKET); pcm = alloc(FRAME * 2); out = alloc(MOST * 2); kept = alloc(KEPT);
     QueueHandle_t q = xQueueCreate(8, sizeof(int));
-    if (!lock || !q || !enc || !dec || !in || !pcm || !out || opus_encoder_init(enc, SOUND_HZ, 1, OPUS_APPLICATION_VOIP) || opus_decoder_init(dec, SOUND_HZ, 1)) { ESP_LOGE(TAG, "no room"); return; }
+    if (!lock || !q || !enc || !dec || !in || !pcm || !out || !kept || opus_encoder_init(enc, SOUND_HZ, 1, OPUS_APPLICATION_VOIP) || opus_decoder_init(dec, SOUND_HZ, 1)) { ESP_LOGE(TAG, "no room"); return; }
     opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(0));
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(24000));
     opus_encoder_ctl(enc, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_WIDEBAND)); // the server listens at 16 kHz
