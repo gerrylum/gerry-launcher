@@ -1,2 +1,2 @@
-Pauses in a question are fine now
-Fixes "There was no answer"
+The Assistant hears you at full speed
+It recorded you at half speed before
