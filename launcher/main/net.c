@@ -1,6 +1,7 @@
 #include "net.h"
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include "esp_attr.h"
@@ -16,11 +17,16 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_app_desc.h"
 #include "radio.h"
+#include "updater.h"
 
 #ifndef WEATHER_HOST
 #define WEATHER_HOST "https://api.open-meteo.com"
 #define TOWN_HOST "https://geocoding-api.open-meteo.com"
+#endif
+#ifndef RELEASES
+#define RELEASES "https://github.com/gerrylum/gerry-launcher/releases" // tools/release.py names the files
 #endif
 #define ANSWER_MAX (32 * 1024)
 #define MINUTE 60000000LL
@@ -36,6 +42,11 @@ static town_t town;
 static int offset;           // local time minus UTC, seconds
 static bool synced;          // the internet has set the clock
 static char *answer;
+static atomic_int zone;                      // chosen by hand, 0: as the weather's town
+static atomic_bool daily, halt;              // look for a new launcher; stop installing it
+static int town_offset;
+static bool town_offset_known;
+static int version;                          // of this launcher
 static void hold(void) { xSemaphoreTake(lock, portMAX_DELAY); }
 static void let_go(void) { xSemaphoreGive(lock); }
 #define SET(...) do { hold(); __VA_ARGS__; changed = true; let_go(); } while (0)
@@ -55,12 +66,15 @@ bool net_clock_changed(int *o) { hold(); bool n = clock_new; clock_new = false; 
 static void post(const msg_t *m) { if (box && xQueueSend(box, m, 0) != pdTRUE) ESP_LOGW(TAG, "busy, dropped %d", m->what); }
 void net_ask(int cmd, const char *a, const char *b)
 {
+    if (cmd == CMD_STOP) { atomic_store(&halt, true); return; }
     msg_t m = { .what = cmd, .keep = !b };
     if (a) strlcpy(m.a, a, sizeof m.a);
     if (b) strlcpy(m.b, b, sizeof m.b);
     post(&m);
 }
-void net_power(bool on) { post(&(msg_t){ .what = MSG_POWER, .bits = on }); }
+void net_zone(int id) { atomic_store(&zone, id); }
+void net_look_daily(bool on) { atomic_store(&daily, on); }
+void net_power(bool on) { if (!on) atomic_store(&halt, true); post(&(msg_t){ .what = MSG_POWER, .bits = on }); }
 static void on_radio(int bits) { post(&(msg_t){ .what = MSG_EVENT, .bits = bits }); }
 
 /* ---------- clock ---------- */
@@ -75,11 +89,11 @@ void sntp_sync_time(struct timeval *tv)
     sntp_set_sync_status(SNTP_SYNC_STATUS_COMPLETED);
     ESP_LOGI(TAG, "clock set from the internet");
 }
-static void new_offset(int seconds) // other time zone, or daylight saving began or ended
+static void new_offset(int seconds, bool by_hand) // other time zone, or daylight saving began or ended
 {
     hold();
     if (seconds != offset) {
-        if (synced) { struct timeval t; gettimeofday(&t, 0); t.tv_sec += seconds - offset; settimeofday(&t, 0); }
+        if (synced || by_hand) { struct timeval t; gettimeofday(&t, 0); t.tv_sec += seconds - offset; settimeofday(&t, 0); }
         offset = seconds;
         clock_new = true;
     }
@@ -87,18 +101,36 @@ static void new_offset(int seconds) // other time zone, or daylight saving began
 }
 
 /* ---------- web ---------- */
+static esp_err_t open_page(esp_http_client_handle_t h, int *status, int64_t *size) // follows GitHub to where it keeps its files
+{
+    for (int hop = 0; hop < 5; hop++) {
+        esp_err_t e = esp_http_client_open(h, 0);
+        if (e != ESP_OK) return e;
+        if ((*size = esp_http_client_fetch_headers(h)) < 0) return ESP_FAIL;
+        *status = esp_http_client_get_status_code(h);
+        if (*status < 301 || *status > 308 || *status == 304) return ESP_OK;
+        int rest;
+        esp_http_client_flush_response(h, &rest);
+        if ((e = esp_http_client_set_redirection(h)) != ESP_OK) return e;
+        esp_http_client_close(h);
+    }
+    return ESP_FAIL;
+}
+static esp_http_client_handle_t page(const char *url)
+{
+    // GitHub's addresses are over a kilobyte long, and have to fit in what is sent
+    const esp_http_client_config_t c = { .url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach, .user_agent = "glass-launcher", .buffer_size = 2048, .buffer_size_tx = 4096 };
+    return esp_http_client_init(&c);
+}
 static bool fetch(const char *url)
 {
-    const esp_http_client_config_t c = { .url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach, .user_agent = "glass-launcher", .buffer_size = 1024, .buffer_size_tx = 1024 };
-    esp_http_client_handle_t h = esp_http_client_init(&c);
+    esp_http_client_handle_t h = page(url);
     if (!h) return false;
     int n = -1, status = 0;
+    int64_t size;
     answer[0] = 0;
-    esp_err_t e = esp_http_client_open(h, 0);
-    if (e == ESP_OK && esp_http_client_fetch_headers(h) >= 0) {
-        n = esp_http_client_read_response(h, answer, ANSWER_MAX - 1);
-        status = esp_http_client_get_status_code(h);
-    }
+    esp_err_t e = open_page(h, &status, &size);
+    if (e == ESP_OK) n = esp_http_client_read_response(h, answer, ANSWER_MAX - 1);
     esp_http_client_cleanup(h);
     if (n >= 0) answer[n] = 0;
     ESP_LOGI(TAG, "%.40s: %s, status %d, %d bytes", url, esp_err_to_name(e), status, n);
@@ -120,7 +152,7 @@ static bool get_weather(void)
     bool same = !strcmp(t.name, town.name) && t.lat == town.lat && t.lon == town.lon; // not changed meanwhile
     let_go();
     if (!same) return false;
-    if (ok) new_offset(off);
+    if (ok) { town_offset = off; town_offset_known = true; if (!atomic_load(&zone)) new_offset(off, false); }
     time_t s = time(0);
     struct tm tm;
     gmtime_r(&s, &tm);
@@ -138,12 +170,64 @@ static void find_town(const char *name)
     SET(now.find = k < 0 ? FIND_FAILED : FIND_DONE; now.ntowns = k < 0 ? 0 : k; if (k > 0) memcpy(now.town, t, k * sizeof *t));
 }
 
+/* ---------- a new launcher ---------- */
+static void up_failed(const char *why) { ESP_LOGW(TAG, "update: %s", why); SET(now.update.state = UP_FAILED; now.update.why = why); }
+static bool look(void)
+{
+    release_t r;
+    SET(now.update.state = UP_LOOKING);
+    if (!fetch(RELEASES "/latest/download/launcher.txt")) { up_failed("GitHub didn\2t answer."); return false; }
+    if (!read_release(answer, &r)) { up_failed("The answer makes no sense."); return false; }
+    ESP_LOGI(TAG, "newest launcher: %d, here: %d", r.version, version);
+    SET(now.update.release = r; now.update.state = r.version > version ? UP_FOUND : UP_LATEST);
+    return true;
+}
+static void show_percent(int p) { if (p != now.update.percent) SET(now.update.percent = p); }
+static void install(void)
+{
+    const release_t r = now.update.release; // only this task changes it
+    char url[160];
+    if (r.version <= version) { SET(now.update.state = UP_LATEST); return; }
+    atomic_store(&halt, false);
+    SET(now.update.state = UP_LOADING; now.update.percent = 0);
+    const char *why = updater_begin(&r, show_percent);
+    size_t got = 0;
+    int64_t t0 = esp_timer_get_time();
+    for (int tries = 0; !why && got < r.size && tries < 4; tries++) { // after a break it continues where it was
+        snprintf(url, sizeof url, RELEASES "/download/v%d/glass-launcher-%d-update.bin", r.version, r.version);
+        esp_http_client_handle_t h = page(url);
+        int status = 0, n;
+        int64_t size = 0;
+        if (!h) { why = "There isn\2t enough memory."; break; }
+        if (got) { char range[32]; snprintf(range, sizeof range, "bytes=%u-", (unsigned)got); esp_http_client_set_header(h, "Range", range); }
+        esp_err_t e = open_page(h, &status, &size);
+        ESP_LOGI(TAG, "launcher from %u: %s, status %d, %lld bytes", (unsigned)got, esp_err_to_name(e), status, size);
+        if (e == ESP_OK && status != (got ? 206 : 200)) why = "GitHub doesn\2t have the file.";
+        else if (e == ESP_OK) while (!why && got < r.size) {
+            if (atomic_load(&halt)) { why = "Stopped."; break; }
+            int most = r.size - got < ANSWER_MAX / 2 ? r.size - got : ANSWER_MAX / 2;
+            for (n = 0; n < most;) { int k = esp_http_client_read(h, answer + n, most - n); if (k <= 0) break; n += k; }
+            n &= n < most ? ~15 : ~0; // whole pieces of 16 bytes, except at the end
+            if (n > 0) { why = updater_write(answer, n); got += n; tries = 0; }
+            show_percent(15 + (int)((uint64_t)got * 84 / r.size));
+            if (n < most) break;
+        }
+        esp_http_client_cleanup(h);
+        if (atomic_load(&halt) && !why) why = "Stopped.";
+        if (!why && got < r.size) vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+    if (!why) why = updater_finish();
+    updater_stop();
+    ESP_LOGI(TAG, "%u bytes in %d s, free internal at least %u", (unsigned)got, (int)((esp_timer_get_time() - t0) / 1000000), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    if (why) up_failed(why); else SET(now.update.state = UP_READY; now.update.percent = 100);
+}
+
 /* ---------- the task ---------- */
 static void task(void *arg)
 {
     bool power = false, up = false, joining = false, proven = login.ssid[0], scan_wanted = false, scanning = false, sntp = false, have = login.ssid[0];
     int tries = 0, misses = 0;
-    int64_t retry = 0, weather_at = 0, got_at = 0, scan_end = 0, join_end = 0;
+    int64_t look_at = 0, retry = 0, weather_at = 0, got_at = 0, scan_end = 0, join_end = 0;
     login_t use = login; // the network being used or tried; `login` is the one that is stored
     esp_err_t e = radio_init(on_radio);
     if (e != ESP_OK) { ESP_LOGE(TAG, "radio: %s", esp_err_to_name(e)); SET(now.state = NET_FAILED); }
@@ -177,6 +261,8 @@ static void task(void *arg)
             SET(memset(&login, 0, sizeof login); login_new = true; now.state = power ? NET_IDLE : NET_OFF; now.ssid[0] = 0);
             break;
         case CMD_FIND: SET(now.find = up ? FIND_BUSY : FIND_FAILED; now.ntowns = 0); if (up) find_town(m.a); break;
+        case CMD_LOOK: if (up) { look(); look_at = esp_timer_get_time() + 24 * 60 * MINUTE; } else up_failed("No Wi-Fi connection."); break;
+        case CMD_UPDATE: if (up) install(); else up_failed("No Wi-Fi connection."); break;
         case CMD_WEATHER: got_at = 0; weather_at = t; misses = 0; SET(now.has_weather = now.weather_failed = false); break;
         case MSG_EVENT:
             if (m.bits == RADIO_SCANNED && scanning) {
@@ -207,6 +293,8 @@ static void task(void *arg)
             break;
         }
         t = esp_timer_get_time();
+        int z = atomic_load(&zone);
+        if (z) new_offset(zone_offset(z, time(0) - offset), true); else if (town_offset_known) new_offset(town_offset, false);
         if (!power) continue;
         if (scan_wanted && !scanning && !joining) {
             scan_wanted = false;
@@ -232,6 +320,11 @@ static void task(void *arg)
             ESP_LOGI(TAG, "free: %u KB internal, at least %u, largest %u, stack left %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10,
                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) >> 10, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >> 10, (unsigned)uxTaskGetStackHighWaterMark(0));
         }
+        if (up && atomic_load(&daily) && t >= look_at && t > MINUTE && now.update.state != UP_READY) { // quietly: only news is worth telling
+            update_t was = now.update;
+            if (look()) look_at = t + 24 * 60 * MINUTE;
+            else { look_at = t + 60 * MINUTE; SET(now.update = was); }
+        }
         int age = got_at ? (int)((t - got_at) / MINUTE) : 0;
         if (age != now.age_min) SET(now.age_min = age);
     }
@@ -240,6 +333,9 @@ void net_start(const login_t *known, const town_t *place, int utc_offset)
 {
     login = *known; town = *place; offset = utc_offset;
     strcpy(now.ssid, login.ssid);
+    version = atoi(esp_app_get_description()->version);
+    int bad = updater_failed_version();
+    if (bad > version) { now.update.state = UP_FAILED; now.update.why = "The last one didn\2t start here."; }
     lock = xSemaphoreCreateMutex();
     box = xQueueCreate(12, sizeof(msg_t));
     answer = heap_caps_malloc(ANSWER_MAX, MALLOC_CAP_SPIRAM);

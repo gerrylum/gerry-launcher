@@ -1,0 +1,55 @@
+# Builds the launcher. On main it also publishes a release if version.txt has a number that has none yet:
+# that release is what boards find when they look for updates.
+name: launcher
+on:
+  push:
+    branches: [main]
+    paths: ['launcher/**', 'sdk/**', '.github/workflows/launcher.yml']
+  pull_request:
+    paths: ['launcher/**', 'sdk/**', '.github/workflows/launcher.yml']
+permissions:
+  contents: read
+concurrency:
+  group: launcher-${{ github.ref }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd launcher
+          idf.py build
+          python tools/release.py build ../out
+      - name: Boards trust the servers that hold the releases
+        shell: bash
+        run: |
+          for h in github.com release-assets.githubusercontent.com; do
+            echo | openssl s_client -connect $h:443 -servername $h -tls1_2 -verify_return_error -no-CApath -CAfile "$IDF_PATH/components/mbedtls/esp_crt_bundle/cacrt_all.pem" 2>&1 | grep -E "^ +i:|Verify return code|Cipher is|error"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher
+          path: out
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: launcher
+          path: out
+      - name: Publish, unless this version is out already
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(tr -d '[:space:]' < launcher/version.txt)
+          if gh release view "v$v" > /dev/null 2>&1; then echo "Version $v is out already."; exit 0; fi
+          gh release create "v$v" out/* --target "$GITHUB_SHA" --title "Launcher $v" --notes-file launcher/notes.txt --latest

@@ -1,0 +1,121 @@
+# The pages of Settings. G: open a page by its number. V: state, percent and version of an update.
+F 80
+T 8
+F 90
+P 01_main
+D 184 390
+M 184 150 160
+F 1
+P 02_scrolling
+U
+F 90
+P 03_scrolled
+D 100 240
+U
+F 60
+P 04_page
+D 300 40
+U
+F 60
+P 05_back
+G 7
+F 60
+P 10_screen
+D 184 380
+M 184 100 160
+U
+F 90
+P 11_screen_end
+G 8
+F 60
+P 12_sound
+G 9
+F 60
+P 13_time
+D 260 150
+U
+F 40
+P 14_time12
+G 10
+F 60
+D 184 380
+M 184 100 100
+U
+F 90
+P 15_zone
+D 100 200
+U
+F 60
+P 16_zone_set
+G 11
+F 60
+P 17_apps
+D 100 104
+U
+F 60
+P 18_app
+D 100 190
+U
+F 60
+P 19_app_hidden
+G 13
+F 60
+P 20_update
+V 3 0 9
+F 60
+P 21_update_found
+V 4 37 9
+F 30
+P 22_update_loading
+V 6 0 9
+F 30
+P 23_update_failed
+G 0
+F 60
+P 24_news
+G 14
+F 60
+P 25_about
+G 15
+F 60
+P 26_erase
+G 6
+F 60
+P 27_card
+G 1
+F 60
+P 28_clock
+D 184 440
+M 184 160 200
+U
+F 120
+P 30_home
+D 184 30
+M 180 290 240
+U
+F 60
+P 31_controls
+U
+D 184 290
+M 184 60 200
+U
+F 80
+D 184 390
+M 188 90 140
+U
+F 90
+P 32_sheet
+D 184 390
+M 188 190 160
+U
+F 90
+P 33_sheet_down
+D 184 130
+M 184 390 160
+U
+F 90
+D 184 130
+M 184 390 160
+U
+F 90
+P 34_home

@@ -1,3 +1,7 @@
-nvs,     data, nvs,     0x9000,  0x6000,
-phy_init,data, phy,     0xf000,  0x1000,
-factory, app,  factory, 0x10000, 8M,
+# Two launchers, so that a new one can be installed while the other runs. nvs and the first launcher lie where they always did,
+# which keeps the settings of launchers 2 to 7. otadata says which of the two starts.
+nvs,     data, nvs,     0x9000,   0x6000,
+phy_init,data, phy,     0xf000,   0x1000,
+ota_0,   app,  ota_0,   0x10000,  0x7F0000,
+ota_1,   app,  ota_1,   0x800000, 0x7F0000,
+otadata, data, ota,     0xFF0000, 0x2000,

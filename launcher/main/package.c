@@ -32,3 +32,14 @@ bool package_link(const package_t *h, uint8_t *image, uint8_t *fast, const uint3
     }
     return true;
 }
+_Static_assert(ICON_KEPT == (78 * 78 + 74 * 74 + 64 * 64) * 3, "the three sizes");
+void icon_pick(uint8_t *kept, const uint8_t *all) // the file has them in ascending order
+{
+    static const uint8_t W[3] = { 78, 74, 64 };
+    for (int i = 0; i < 3; i++) {
+        const uint8_t *p = all;
+        for (int w = 40; w < W[i]; w += 2) p += w * w * 3;
+        memcpy(kept, p, W[i] * W[i] * 3);
+        kept += W[i] * W[i] * 3;
+    }
+}

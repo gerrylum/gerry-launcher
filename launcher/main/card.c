@@ -10,6 +10,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
@@ -30,6 +31,7 @@ typedef struct { uint8_t *of[MAX_SHELF]; } icons_t;
 static icons_t next_icons, now_icons, old_icons;
 static void free_icons(icons_t *p) { for (int i = 0; i < MAX_SHELF; i++) heap_caps_free(p->of[i]); memset(p, 0, sizeof *p); }
 static bool fresh;
+static volatile int free_mb = -1;
 static struct { bool fresh; int i; app_main_t start; const char *why; } answer;
 static uint8_t *image, *fast;      // the app in memory
 static int ahead = -1;             // it was loaded before anyone asked for it, and nothing of it has run yet
@@ -127,6 +129,7 @@ static void look(void)
         s.size_mb = sd_size_mb();
         char *name[24];
         int n = 0;
+        uint8_t *all = heap_caps_malloc(ICON_BYTES, MALLOC_CAP_SPIRAM); // the icon of one app in all its sizes
         DIR *d = opendir(FOLDER);
         for (struct dirent *e; d && n < 24 && (e = readdir(d));) {
             const char *dot = strrchr(e->d_name, '.');
@@ -150,10 +153,11 @@ static void look(void)
                     if (!why && s.n == MAX_SHELF) s.more++;
                     else if (!why) {
                         uint32_t crc = 0;
-                        uint8_t *p = heap_caps_malloc(ICON_BYTES, MALLOC_CAP_SPIRAM);
-                        if (!p) why = "not enough memory";
-                        else if (!take(f, p, ICON_BYTES, &crc) || crc != h.icon_crc) why = "damaged, copy it again";
+                        uint8_t *p = heap_caps_malloc(ICON_KEPT, MALLOC_CAP_SPIRAM);
+                        if (!p || !all) why = "not enough memory";
+                        else if (!take(f, all, ICON_BYTES, &crc) || crc != h.icon_crc) why = "damaged, copy it again";
                         else {
+                            icon_pick(p, all);
                             icons.of[s.n] = p;
                             shelf_app_t *a = &s.app[s.n++];
                             strcpy(a->id, h.id); strcpy(a->name, h.name); strcpy(a->file, name[i]);
@@ -168,6 +172,7 @@ static void look(void)
             if (why) bad(&s, name[i], why);
             free(name[i]);
         }
+        heap_caps_free(all);
         ESP_LOGI(TAG, "%d MB, %d apps", s.size_mb, s.n);
     } else ESP_LOGI(TAG, "%s", s.state == CARD_NONE ? "no card" : "card not readable");
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -175,7 +180,11 @@ static void look(void)
     next = s; next_icons = icons;
     fresh = true;
     xSemaphoreGive(lock);
+    free_mb = -1;
+    uint64_t size, left;
+    if (s.state == CARD_READY && esp_vfs_fat_info(SD_PATH, &size, &left) == ESP_OK) free_mb = left / 1000000; // may take a second, so it comes last
 }
+int card_free_mb(void) { return free_mb; }
 bool card_read(shelf_t *out)
 {
     if (!lock || !fresh) return false;

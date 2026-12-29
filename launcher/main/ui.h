@@ -3,6 +3,7 @@
 #include "glass.h"
 #include "online.h"
 #include "shelf.h"
+#include "assets.h"
 
 typedef struct {
     int year, month, day, hour, min; // month and day from 1
@@ -11,9 +12,15 @@ typedef struct {
     bool charging;
     float tilt[2];                   // 1 is 30 degrees; right side down and bottom edge down are positive
     float light[2];                  // the same, but held still while something moves
-    char note[32];                   // small line at the bottom, for the speed display
+    char note[32];                   // small line at the top, for the speed display
+    int version;                     // of the launcher
+    bool usb, speed;                 // plugged in; the speed display is on
+    int card_free;                   // MB on the memory card, -1 if not known
 } env_t;
-typedef struct { uint8_t wall, wifi, bt, bell, lamps, brightness, volume; uint8_t old_dice[6]; } settings_t; // what is worth remembering. Only add at the end. old_dice: from when the dice were part of the launcher
+typedef struct { uint8_t wall, wifi, bt, bell, lamps, brightness, volume; uint8_t old_dice[6];
+    uint8_t dim, off, off_usb, raise, twelve, zone, look; } settings_t; // what is worth remembering. Only add at the end. bt: no longer used. old_dice: from when the dice were part of the launcher
+#define MAX_KNOWN 32
+typedef struct { struct { char id[13]; uint8_t hidden; } app[MAX_KNOWN]; } order_t; // the apps in the order of the sheet, also those of a card that is not in. The launcher's own are "#0" to "#8"
 
 extern env_t env;
 extern net_t net;          // set by the network code
@@ -23,6 +30,12 @@ bool ui_init(const void *assets, const void *letters, void *(*alloc)(size_t)); /
 scene_t *ui_scene(void);
 void ui_load(const settings_t *s);
 settings_t ui_settings(void);
+int ui_dim_after(void);            // seconds without touch, 0 is never
+int ui_off_after(bool usb);
+order_t *ui_order(void);           // main.c stores it and fills it in at the start
+extern void (*ui_system)(int what);
+enum { SYS_RESTART, SYS_ERASE, SYS_SPEED }; // start again; the same with nothing remembered; speed display on or off
+extern void (*ui_clear)(const char *id); // forget what this app stored
 void ui_down(float x, float y, double ms);
 void ui_move(float x, float y, double ms);
 void ui_up(void);

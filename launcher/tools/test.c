@@ -1,6 +1,6 @@
 // PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
 // that redrawing only what changed gives the same picture as redrawing everything.
-// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
+// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/package.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
 // and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 9.
 #include "ui.h"
@@ -64,11 +64,15 @@ static void deliver(void)
 static void card_in(void)
 {
     if (!getenv("APP")) { ui_shelf(&card); return; }
-    static uint8_t icon[ICON_BYTES];
+    static uint8_t icon[ICON_KEPT];
     FILE *f = fopen(getenv("ICON"), "rb");
-    if (!f || fread(icon, 1, sizeof icon, f) != sizeof icon) { puts("no icon"); exit(1); }
+    static uint8_t all[ICON_BYTES];
+    if (!f || fread(all, 1, sizeof all, f) != sizeof all) { puts("no icon"); exit(1); }
     fclose(f);
+    icon_pick(icon, all);
     card = (shelf_t){ .state = CARD_READY, .n = 1, .size_mb = 31900, .nbad = 1, .app = { { "dice", "Dice", "dice.app", { 25, 16, 51, 168 }, true, 1, 700000, 1, icon } }, .bad = { { "notes.app", "damaged, copy it again" } } };
+    const char *more = getenv("MORE"); // pretend there are more apps
+    for (int i = 1; more && i <= atoi(more) && i < MAX_SHELF; i++) { card.app[i] = card.app[0]; snprintf(card.app[i].id, 13, "copy%d", i); snprintf(card.app[i].name, 20, "Copy %d", i); card.n = i + 1; }
     ui_load_app = want; ui_app_alloc = lend;
     ui_shelf(&card);
 }
@@ -100,6 +104,8 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
         if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
         if (rand() % 12 == 0) { extern void ui_keys(bool); ui_open(8); ui_keys(rand() % 2); }
+        if (rand() % 6 == 0) { extern void ui_page(int); ui_page(7 + rand() % 9); }
+        if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 7 + rand() % 3, .note = { "One", "Two" } }, .why = "Why" };
         if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 9 }[rand() % 4]; if (a < 9 || card.n) ui_open(a); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
@@ -133,7 +139,7 @@ int main(int c, char **v)
     if (!(f = fopen(near, "rb")) || !fread(letters, 1, sizeof letters, f)) return puts("no keys.bin"), 1;
     fclose(f);
     if (c > 4) bake_every = atoi(v[4]);
-    env = (env_t){ 2026, 12, 28, 21, 8, 1798492080, 78, false, { 0, 0 }, { 0, 0 }, "" };
+    env = (env_t){ 2026, 12, 28, 21, 8, 1798492080, 78, false, { 0, 0 }, { 0, 0 }, "", 8, true, false, 21400 };
     static const int T[HOURS] = { 180, 190, 210, 200, 170, 150 };
     place = (town_t){ "Lisbon", "Lisbon, Portugal", 38.7f, -9.1f, false };
     net = (net_t){ .state = NET_ON, .ssid = "Home", .has_weather = true, .weather = { 18, 21, 12, 14, 2, true, .hours = HOURS } };
@@ -157,6 +163,8 @@ int main(int c, char **v)
         if (cmd == 'T') { extern void ui_open(int); ui_open((int)a[0]); }
         if (cmd == 'M') { int k = (int)round(a[2] / 16.7); for (int i = 1; i <= k; i++) { ui_move(x + (a[0] - x) * i / k, y + (a[1] - y) * i / k, ms); step(); } x = a[0]; y = a[1]; }
         if (cmd == 'N') { net.state = (int)a[0]; net.naps = (int)a[1]; net.find = (int)a[2]; net.scanning = false; net.ntowns = net.find == FIND_DONE ? 2 : 0; }
+        if (cmd == 'G') { extern void ui_page(int); ui_page((int)a[0]); }
+        if (cmd == 'V') { net.update = (update_t){ .state = (int)a[0], .percent = (int)a[1], .release = { .version = (int)a[2], .note = { "Settings scroll, with more to choose", "New launchers install over Wi-Fi" } }, .why = "The download broke off." }; }
         if (cmd == 'C') { place.name[0] = 0; net.has_weather = false; }
         if (cmd == 'W') { net.has_weather = true; net.weather.code = (int)a[0]; net.weather.day = a[1] > 0; net.weather.temp = a[2]; }
         if (cmd == 'P') { char n[80]; sscanf(line, "P %79s", n); snprintf(path0, sizeof path0, "%s/%s.ppm", v[3], n); ppm(path0); }
