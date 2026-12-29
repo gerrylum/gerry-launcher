@@ -5,20 +5,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SCR_W 368
-#define SCR_H 448
+#include "app.h"
 #define BEZEL 16
 
-typedef struct { int16_t x0, y0, x1, y1; } rect_t;            // half open
 typedef struct { uint16_t w, h; const uint16_t *rgb; const uint8_t *a; const int8_t *nx, *ny; } asset_t;
 
-enum { OP_GLASS, OP_RR, OP_MASK, OP_BLIT, OP_SPRITE, OP_GLYPH, OP_ARC, OP_DICE };
+enum { OP_GLASS, OP_RR, OP_MASK, OP_BLIT, OP_SPRITE, OP_GLYPH, OP_ARC, OP_CANVAS };
 typedef struct __attribute__((packed)) {
     rect_t b;               // clipped bounds on screen
     uint8_t type, alpha;    // alpha is the tint strength for glass
     uint8_t r, g, bl, pad;
     uint16_t asset;
-    int16_t p[5];           // x y w h r, in half pixels. Arc: centre, radius, half thickness, length (32767 = full circle)
+    int16_t p[5];           // x y w h r, in half pixels. Arc: centre, radius, half thickness, length (32767 = full circle). Canvas: x y w h in whole pixels, r
     uint16_t serial;        // tells reused text slots apart
 } op_t;
 
@@ -51,7 +49,7 @@ typedef struct {
     struct { uint32_t key, used; int x, right; uint16_t *img; } side[MAX_SIDES]; // straight edges, 16 px wide and as tall as the screen
     struct { int asset, x, y; uint16_t *img; } digit[MAX_DIGITS]; // clock digits, already lit. asset -1 is empty
     int nfrost;                     // how many frost pictures may be used; the memory of the others is lent out
-    void (*dice)(const op_t *op, const strip_t *d, rect_t c); // draws OP_DICE
+    void (*canvas)(const op_t *op, const strip_t *d, rect_t c); // draws OP_CANVAS, the part of an app that it draws itself
 } scene_t;
 
 // Everything about one glass colour under one light. Edge pixels become

@@ -1,17 +1,8 @@
 #include "dice.h"
 #include <math.h>
 #include <string.h>
-#ifdef ESP_PLATFORM
-#include "esp_attr.h"
-#include "esp_cpu.h"
-#define CORE() esp_cpu_get_core_id()
-#define HOT __attribute__((optimize("O3"))) // from flash through the cache: internal memory is needed for Wi-Fi
-#else
-#define EXT_RAM_BSS_ATTR
-#define DRAM_ATTR
-#define CORE() 0
-#define HOT
-#endif
+#define CORE() app_core()
+#define HOT APP_HOT // runs from slow memory through the cache
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define PI 3.14159265f
@@ -79,7 +70,7 @@ typedef struct {
     poly_t poly[MAX_POLYS];
     float ri, r, reach, inertia;
 } solid_t;
-EXT_RAM_BSS_ATTR static solid_t S;
+APP_SLOW static solid_t S;
 
 static int points(int sides, double (*o)[3])
 {
@@ -215,8 +206,8 @@ typedef struct { v3 x, v, w; float q[4]; m3 m; bool touching; } die_t;
 typedef struct { die_t *A, *B; v3 ra, rb, n, an, bn, jt; float pen, jn, kn, b; } contact_t;
 #define MAX_CONTACTS 160
 static die_t die[MAX_DICE];
-EXT_RAM_BSS_ATTR static contact_t con[MAX_CONTACTS];
-EXT_RAM_BSS_ATTR static v3 spot[MAX_DICE][MAX_SAMPLES];
+APP_SLOW static contact_t con[MAX_CONTACTS];
+APP_SLOW static v3 spot[MAX_DICE][MAX_SAMPLES];
 static struct { int sides, count, kicks; float unit, hx, hy, wait, quiet, left; bool settled; } W = { .settled = true };
 static uint32_t seed = 12345;
 static float rnd01(void) { return next(&seed); }
@@ -520,7 +511,7 @@ static inline uint32_t over(uint32_t d, uint32_t c, uint32_t a) // a: 0 to 256
     return rb | g;
 }
 #define GRID 57 // soft clouds are worked out on a coarse grid
-EXT_RAM_BSS_ATTR static float cloud[GRID][GRID][3];
+APP_SLOW static float cloud[GRID][GRID][3];
 static void puff(uint32_t col, float al, int n, float size, uint32_t *r)
 {
     for (int i = 0; i < n; i++) {
@@ -631,9 +622,25 @@ static void grain(const style_t *L, int N, int seed)
         }
     }
 }
+#define NUM_PX 12000
+static const uint8_t *unpack(const num_t *m) // runs of clear, runs of full and single values
+{
+    APP_SLOW static uint8_t px[NUM_PX];
+    static const num_t *have;
+    if (have == m) return px;
+    const uint8_t *s = m->px;
+    for (int i = 0, n = m->w * m->h; i < n;) {
+        int c = *s++, k = (c & (c & 128 ? 127 : 63)) + 1;
+        if (c & 128) { memcpy(px + i, s, k); s += k; } else memset(px + i, c & 64 ? 255 : 0, k);
+        i += k;
+    }
+    have = m;
+    return px;
+}
 static void word(uint8_t *o, int N, int letters, int n, float x, float y, float high, float wide, float a)
 {
     const num_t *m = &num[letters][n - 1];
+    const uint8_t *px0 = unpack(m);
     float k = MIN(high / eight[letters], wide / m->wide), z = m->s / k, px = 100.f / N, ca = cosf(a) * z, sa = sinf(a) * z, R = hypotf(m->w, m->h) * .5f / z + fabsf(m->cy - m->h * .5f) / z;
     int sub = MAX(1, (int)ceilf(px * z - .15f)), x0 = MAX(0, (int)((x - R) / px)), x1 = MIN(N - 1, (int)((x + R) / px) + 1), y0 = MAX(0, (int)((y - R) / px)), y1 = MIN(N - 1, (int)((y + R) / px) + 1);
     for (int j = y0; j <= y1; j++) for (int i = x0; i <= x1; i++) {
@@ -642,7 +649,7 @@ static void word(uint8_t *o, int N, int letters, int n, float x, float y, float 
             float dx = (i + (q % sub + .5f) / sub) * px - x, dy = (j + (q / sub + .5f) / sub) * px - y;
             int u = (int)((dx * ca + dy * sa + m->w * .5f - .5f) * 256 + 65536) - 65536, v = (int)((dy * ca - dx * sa + m->cy - .5f) * 256 + 65536) - 65536, U = u >> 8, V = v >> 8;
             if (U < 0 || V < 0 || U >= m->w - 1 || V >= m->h - 1) continue;
-            const uint8_t *s = m->px + V * m->w + U;
+            const uint8_t *s = px0 + V * m->w + U;
             u &= 255; v &= 255;
             sum += (s[0] * (256 - u) + s[1] * u) * (256 - v) + (s[m->w] * (256 - u) + s[m->w + 1] * u) * v;
         }
@@ -775,14 +782,14 @@ typedef struct { int16_t y0, y1; int8_t n, face; int16_t x[5], y[5]; plane_t p[5
 #define MAX_HULL 40
 #define MAX_SHAPES 110
 typedef struct { rect_t box, area; int nhull, nshapes; struct { float a, b, c, inv; } hull[MAX_HULL]; shape_t shape[MAX_SHAPES]; } model_t;
-EXT_RAM_BSS_ATTR static model_t model[MAX_DICE];
+APP_SLOW static model_t model[MAX_DICE];
 #define CELL 8
 #define GW (SCR_W / CELL + 1)
 #define GH (TRAY_H / CELL + 2)
 #define PLAIN 16384 // m where nothing changes the tray
 typedef struct { int16_t m, r, g, b; } shade_t; // colour = tray * m + rgb. While adding up, m is in 1/8192 and rgb in 1/64 steps, then all grow to what tray_cell wants
-EXT_RAM_BSS_ATTR static shade_t shade[GH][GW];
-EXT_RAM_BSS_ATTR static uint8_t hidden[GH][GW]; // bit i: under die i
+APP_SLOW static shade_t shade[GH][GW];
+APP_SLOW static uint8_t hidden[GH][GW]; // bit i: under die i
 static struct {
     bool tray, all, fast; int n, half, order[MAX_DICE], size;
     rect_t last[MAX_DICE], area[MAX_DICE]; int nlast; float at[MAX_DICE][7];
@@ -1000,9 +1007,9 @@ bool dice_bake(const dice_set_t *look)
 #define X8(a) { a, a, a, a, a, a, a, a }
 #define DITHER(a, b, c, d) { { (a) * 64, (b) * 64, (c) * 64, (d) * 64, (a) * 64, (b) * 64, (c) * 64, (d) * 64 }, { (a) * 32, (b) * 32, (c) * 32, (d) * 32, (a) * 32, (b) * 32, (c) * 32, (d) * 32 } }
 #define DITHER4 DITHER(0, 8, 2, 10), DITHER(12, 4, 14, 6), DITHER(3, 11, 1, 9), DITHER(15, 7, 13, 5)
-static const DRAM_ATTR int16_t ALIGN16 STIR[12][2][8] = { DITHER4, DITHER4, DITHER4 }; // the pattern of BAYER, for whole and for halved steps
-#ifdef ESP_PLATFORM
-static const DRAM_ATTR int16_t ALIGN16 COUNT8[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+static const APP_FAST int16_t ALIGN16 STIR[12][2][8] = { DITHER4, DITHER4, DITHER4 }; // the pattern of BAYER, for whole and for halved steps
+#ifdef __XTENSA__
+static const APP_FAST int16_t ALIGN16 COUNT8[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 #endif
 static inline int top16(int v) { return v > 32767 ? 32767 : v; }
 
@@ -1010,8 +1017,8 @@ static inline int top16(int v) { return v > 32767 ? 32767 : v; }
 typedef struct { int16_t first[4][2], down[4][2]; } cell_ramp_t;
 static HOT void tray_cell(uint16_t *o, int stride, const uint16_t *s, const cell_ramp_t *c, const int16_t (*stir)[2][8], int rows)
 {
-#ifdef ESP_PLATFORM
-    static const DRAM_ATTR uint16_t M[8] = { 0xF800, 0x7C00, 0xFC00, 0x7E00, 0xF800, 0x7C00 };
+#ifdef __XTENSA__
+    static const APP_FAST uint16_t M[8] = { 0xF800, 0x7C00, 0xFC00, 0x7E00, 0xF800, 0x7C00 };
     int16_t ALIGN16 v[8][8];
     int16_t *vp = v[0];
     const int16_t *cp = c->first[0], *dp = stir[0][0];
@@ -1105,8 +1112,8 @@ static __attribute__((unused)) void tray_cell_plain(uint16_t *o, int stride, con
 // Light on eight pixels of a side. p: brightness (16 for each 1/256), red, green and blue on top, each with its step.
 static HOT void light_block(uint16_t *o, const uint16_t *c, const uint16_t *glow, const int16_t *p, const int16_t *stir)
 {
-#ifdef ESP_PLATFORM
-    static const DRAM_ATTR uint16_t M[12] = { 4592, 0xF800, 0x3FFF, 0x3E00, 0xFC00, 0x3FFF, 0x3F00, 0xF800, 0x3FFF, 0x3E00 };
+#ifdef __XTENSA__
+    static const APP_FAST uint16_t M[12] = { 4592, 0xF800, 0x3FFF, 0x3E00, 0xFC00, 0x3FFF, 0x3F00, 0xF800, 0x3FFF, 0x3E00 };
     const uint16_t *mp = M;
     __asm__ volatile(
         "ssai 0\n"
@@ -1327,7 +1334,7 @@ static HOT void draw_side(const shape_t *s, uint16_t *px, int stride, rect_t c, 
 #define TOWARDS(e, ax, ay) ((e).a * (ax) + (e).b * (ay) + (e).c)
 #define SOFT 1500
 typedef struct { uint16_t *o, was; uint8_t cover; } soft_t;
-EXT_RAM_BSS_ATTR static soft_t soft_[2][SOFT];
+APP_SLOW static soft_t soft_[2][SOFT];
 static int16_t span_[2][2][SCR_H]; // left and right end of each row
 
 static HOT void draw_die(const model_t *m, uint16_t *px, int stride, rect_t c)
@@ -1386,31 +1393,10 @@ static HOT void draw_die(const model_t *m, uint16_t *px, int stride, rect_t c)
         *soft[i].o = v | v >> 16;
     }
 }
-static rect_t panel;
-void dice_panel(rect_t r) { panel = r; }
-void dice_draw(const op_t *op, const strip_t *d, rect_t c)
+void dice_draw(uint16_t *px, int stride, rect_t c)
 {
-    int ox = op->p[0], oy = op->p[1], R = op->p[4], alpha = op->alpha;
-    int w = fr.tray ? SCR_W : fr.size, h = fr.tray ? TRAY_H : fr.size;
-    uint16_t *px = d->px - d->r.x0 + ox + (oy - d->r.y0) * d->stride;
-    rect_t q = { MAX(c.x0 - ox, 0), MAX(c.y0 - oy, 0), MIN(c.x1 - ox, w), MIN(c.y1 - oy, h) };
-    if (q.x0 >= q.x1 || q.y0 >= q.y1) return;
-    if (R) { // while the app opens: stay inside the panel's round corners
-        for (int y = c.y0; y < c.y1; y++) {
-            float e = MAX(panel.y0 + R - y - .5f, y + .5f - panel.y1 + R);
-            int in = e > 0 ? (int)ceilf(R - sqrtf(MAX(0, R * R - e * e))) + 1 : 0, y1 = y + 1;
-            if (e <= 0) y1 = MAX(y1, MIN(c.y1, panel.y1 - R));
-            op_t o = *op;
-            o.p[4] = 0;
-            rect_t row = { MAX(c.x0, panel.x0 + in), y, MIN(c.x1, panel.x1 - in), y1 };
-            if (row.x0 < row.x1) dice_draw(&o, d, row);
-            y = y1 - 1;
-        }
-        return;
-    }
-    if (fr.tray) draw_tray(px, d->stride, q); else for (int y = q.y0; y < q.y1; y++) memset(px + y * d->stride + q.x0, 0, (q.x1 - q.x0) * 2);
-    for (int i = 0; i < fr.n; i++) draw_die(&model[fr.order[i]], px, d->stride, q);
-    if (alpha < 255) for (int y = q.y0; y < q.y1; y++) for (int x = q.x0; x < q.x1; x++) { uint16_t *o = px + y * d->stride + x; uint32_t v = wide(*o) * (alpha >> 3) >> 5 & 0x07E0F81F; *o = v | v >> 16; }
+    if (fr.tray) draw_tray(px, stride, c); else for (int y = c.y0; y < c.y1; y++) memset(px + y * stride + c.x0, 0, (c.x1 - c.x0) * 2);
+    for (int i = 0; i < fr.n; i++) draw_die(&model[fr.order[i]], px, stride, c);
 }
 
 bool dice_init(const void *bin, void *(*alloc)(size_t))
@@ -1418,7 +1404,7 @@ bool dice_init(const void *bin, void *(*alloc)(size_t))
     const uint8_t *b = bin, *p;
     uint32_t nf, ni, at;
     memcpy(&nf, b + 4, 4); memcpy(&ni, b + 8, 4);
-    if (memcmp(b, "DIC2", 4)) return false;
+    if (memcmp(b, "DIC3", 4)) return false;
     p = b + 16 + nf * 20 + ni * 8;
     for (int f = 0; f < DICE_LETTERS; f++) {
         memcpy(&eight[f], p, 4); p += 4;
@@ -1427,6 +1413,7 @@ bool dice_init(const void *bin, void *(*alloc)(size_t))
             n->w = p[0] | p[1] << 8; n->h = p[2] | p[3] << 8;
             memcpy(&n->cy, p + 4, 4); memcpy(&n->s, p + 8, 4); memcpy(&n->wide, p + 12, 4); memcpy(&at, p + 16, 4);
             n->px = b + at;
+            if (n->w * n->h > NUM_PX) return false;
         }
     }
     work = alloc(WORK_N * WORK_N * 4); plane = alloc(WORK_N * WORK_N); plane2 = alloc(WORK_N * WORK_N);

@@ -1,6 +1,6 @@
-idf_component_register(SRCS "main.c" "board.c" "panel.c" "ui.c" "dice.c" "glass.c" "weather.c" "net.c" "radio.c" "sound.c" "speaker.c" INCLUDE_DIRS "."
-    PRIV_REQUIRES esp_driver_spi esp_driver_i2c esp_driver_gpio esp_driver_i2s esp_timer esp_psram nvs_flash esp_wifi esp_netif esp_event esp_http_client mbedtls lwip
-    EMBED_FILES "assets.bin" "dice.bin")
+idf_component_register(SRCS "main.c" "board.c" "panel.c" "ui.c" "glass.c" "weather.c" "net.c" "radio.c" "sound.c" "speaker.c" "card.c" "sdcard.c" "package.c" INCLUDE_DIRS "." "../../sdk"
+    PRIV_REQUIRES esp_mm esp_driver_spi esp_driver_i2c esp_driver_gpio esp_driver_i2s esp_timer esp_psram nvs_flash esp_wifi esp_netif esp_event esp_http_client mbedtls lwip fatfs sdmmc esp_driver_sdmmc
+    EMBED_FILES "assets.bin")
 # The clock starts from the build time if the board's clock was never set. Hours from UTC:
 set(UTC_OFFSET -6 CACHE STRING "Local time zone, hours from UTC")
 string(TIMESTAMP BUILD_UTC "%s" UTC)

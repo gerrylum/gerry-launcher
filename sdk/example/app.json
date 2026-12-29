@@ -1,0 +1,1 @@
+{ "id": "hello", "name": "Hello", "version": 1, "tint": [20, 60, 110, 168], "sources": ["hello.c"] }

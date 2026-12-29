@@ -6,7 +6,9 @@
 #include <string.h>
 #include <sys/time.h>
 #include "board.h"
+#include "card.h"
 #include "speaker.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -20,7 +22,6 @@
 #include "ui.h"
 
 extern const uint8_t assets_start[] asm("_binary_assets_bin_start");
-extern const uint8_t dice_start[] asm("_binary_dice_bin_start");
 #define LENS_PX 28000
 #define MAX_STRIPS 192
 #define MAX_CUTS 96
@@ -263,18 +264,42 @@ static void settings_save(int64_t now) // three seconds after the last change
     if (nvs_set_blob(store, "settings", &s, sizeof s) == ESP_OK) nvs_commit(store);
 }
 
+/* ---------- apps on the memory card ---------- */
+static void app_key(char out[16], const char *id) { snprintf(out, 16, "a.%.12s", id); }
+EXT_RAM_BSS_ATTR static shelf_t shelf;
+static void apps(void) // passes news both ways
+{
+    int i;
+    app_main_t start;
+    const char *why;
+    if (ui_card_idle() && card_read(&shelf)) { ui_shelf(&shelf); card_taken(); }
+    if (card_loaded(&i, &start, &why)) {
+        uint8_t data[APP_SAVED];
+        size_t n = sizeof data;
+        char key[16];
+        app_key(key, shelf.app[i].id);
+        if (!store || nvs_get_blob(store, key, data, &n) != ESP_OK) {
+            n = 0;
+            if (!strcmp(shelf.app[i].id, "dice") && saved.old_dice[1]) memcpy(data, saved.old_dice, n = sizeof saved.old_dice); // chosen when the dice were part of the launcher
+        }
+        ui_app_loaded(i, start, why, data, n);
+    }
+    if (ui_busy() || !store) return;
+    char id[16], key[16];
+    uint8_t data[APP_SAVED];
+    size_t n;
+    if (ui_app_saved(id, data, &n)) { app_key(key, id); if (nvs_set_blob(store, key, data, n) == ESP_OK) nvs_commit(store); }
+}
+
 static void sounds(void)
 {
     static int heard = -1;
-    static bool rolling;
     settings_t s = ui_settings();
     int v = s.bell ? s.volume : 0;
     speaker_volume(v / 100.f);
     knock_t k[16];
-    int n = dice_knocks(k, 16);
-    bool r = ui_wants_motion() && dice_total() < 0;
-    if (r && !rolling) speaker_wake();
-    rolling = r;
+    int n = ui_knocks(k, 16);
+    if (ui_sound_soon()) speaker_wake();
     for (int i = 0; i < n; i++) speaker_knock(&k[i]);
     if (heard < 0) heard = v;
     if (v != heard && !ui_touched()) { heard = v; speaker_knock(&(knock_t){ .speed = 14, .pitch = 1 }); } // lets the new volume be heard
@@ -297,12 +322,16 @@ void app_main(void)
     bool ok = true;
     for (int i = 0; i < NBUF; i++) ok = (buf[i] = heap_caps_aligned_alloc(64, STRIP_PX * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)) && ok;
     lens_buf = heap_caps_aligned_alloc(64, LENS_PX * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!ok || !lens_buf || !ui_init(assets_start, dice_start, psram)) stop("Out of memory");
+    if (!ok || !lens_buf || !ui_init(assets_start, psram)) stop("Out of memory");
     ui_set_clock = clock_changed;
     ui_net = ask_net;
     settings_load();
     speaker_init(psram);
     online_start();
+    ui_load_app = card_load;
+    ui_app_alloc = card_alloc;
+    ui_card_look = card_look;
+    card_start();
     ESP_LOGI(TAG, "free: %u KB internal, %u KB PSRAM", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10);
 
     for (int i = 0; i < NBUF; i++) drawn[i] = xSemaphoreCreateBinary();
@@ -344,6 +373,7 @@ void app_main(void)
             }
         }
         online(off);
+        apps();
         if (off) { want_jolts = false; continue; }
         int64_t idle = start - touched;
         if (idle > (on_usb ? 600 : 120) * 1000000LL && !ui_busy()) { panel_power(false); off = true; continue; }

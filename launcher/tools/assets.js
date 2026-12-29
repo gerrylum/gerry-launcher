@@ -1,15 +1,15 @@
 // Bakes the mockup's fonts, icons, clock digits and wallpapers into main/assets.bin and main/assets.h.
 // Usage: node assets.js <url of the mockup> <out dir>
 const {chromium}=require(process.env.PLAYWRIGHT||'playwright');const fs=require('fs');
-const [,,url,out]=process.argv;
+const [,,url,out]=process.argv; // Dice is not baked in: its icon is in apps/dice/icon.bin
 (async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:1200,height:1000}});p.on('pageerror',e=>console.log('ERR',e.message));
 await p.goto(url);await p.waitForTimeout(3000);await p.evaluate(()=>{self.requestAnimationFrame=()=>0});
 const r=await p.evaluate(()=>{
  const b64=u=>{let o='';for(let i=0;i<u.length;i+=32768)o+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(o)};
  const scaled=(s,w)=>{const h=Math.round(w*s.h/s.w),c=mk(s.w,s.h),im=c.createImageData(s.w,s.h);im.data.set(s.d);c.putImageData(im,0,0);const e=mk(w,h);e.imageSmoothingQuality='high';e.drawImage(c.canvas,0,0,w,h);return{w,h,d:b64(new Uint8Array(e.getImageData(0,0,w,h).data.buffer))}};
  const sky=Object.keys(SKY).flatMap(k=>[72,96].map(w=>({name:'SKY_'+k+(w===96?'_96':''),w,h:w,d:b64(spr['sky-'+k+w].d.filter((_,i)=>i%4===3))})));
- const img=[],add=(name,id,w)=>img.push({name,...scaled(spr[id],w)});
- for(const a of APPS)for(let w=40;w<=78;w+=2)add(w===40?'APP_'+a.id:'',a.id,w);
+ const mine=APPS.filter(a=>a.name!=='Dice'),img=[],add=(name,id,w)=>img.push({name,...scaled(spr[id],w)});
+ for(const a of mine)for(let w=40;w<=78;w+=2)add(w===40?'APP_'+a.id:'',a.id,w);
  for(const k of ['wifi','bt','bell'])for(const c of 'wk')add(k+'_'+c,k+'-'+c,38);
  for(const k of ['sun','vol'])add(k,k+'-k',34);
  add('art_80','art',80);add('art_144','art',144);
@@ -25,7 +25,7 @@ const r=await p.evaluate(()=>{
      return{c:c==='°'?1:c==='’'?2:c.charCodeAt(0),w,y0,h:y1-y0,adv:adv(c),d:ph.map(a=>b64(a.slice(y0*w,y1*w)))}});
    const kern=[];if(size<40)for(const x of set)for(const y of set){const k=t.measureText(x+y).width-adv(x)-adv(y);if(Math.abs(k)>.04)kern.push([x,y].map(c=>c==='°'?1:c==='’'?2:c.charCodeAt(0)).concat(Math.round(k*32)))}
    return{size,wt,h,G,kern}});
- return{img,sky,dig,fonts,walls:WALLS.map(w=>{bakeWall(w);return[b64(new Uint8Array(w.bg.buffer)),b64(new Uint8Array(w.fr.buffer))]}),tints:APPS.map(a=>[a.id,a.name,...a.tint])}});
+ return{img,sky,dig,fonts,walls:WALLS.map(w=>{bakeWall(w);return[b64(new Uint8Array(w.bg.buffer)),b64(new Uint8Array(w.fr.buffer))]}),tints:APPS.filter(a=>a.name!=='Dice').map(a=>[a.id,a.name,...a.tint])}});
 await b.close();
 const chunks=[];let off=0;const add=(buf,al=4)=>{const pad=(al-off%al)%al;if(pad){chunks.push(Buffer.alloc(pad));off+=pad}const o=off;chunks.push(buf);off+=buf.length;return o};
 const BAY=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5],un=s=>Buffer.from(s,'base64');

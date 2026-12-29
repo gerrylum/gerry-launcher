@@ -1,0 +1,1 @@
+{ "id": "dice", "name": "Dice", "version": 1, "tint": [25, 16, 51, 168], "plain": true, "sources": ["app.c", "dice.c"] }

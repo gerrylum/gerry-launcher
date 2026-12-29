@@ -636,7 +636,7 @@ void draw_op(const scene_t *s, const frame_t *f, const op_t *op, const strip_t *
     case OP_SPRITE: draw_sprite(&s->assets[op->asset], op, d, c); break;
     case OP_GLYPH: draw_glyph(s, f, &s->assets[op->asset], op, d, c); break;
     case OP_ARC: draw_arc(op, d, c); break;
-    case OP_DICE: s->dice(op, d, c); break;
+    case OP_CANVAS: s->canvas(op, d, c); break;
     }
 }
 
@@ -745,7 +745,7 @@ typedef struct { const scene_t *s; const frame_t *f; const strip_t *d; tint_t *t
 // Glass writes every pixel itself, except around the outline. So all but the four corner squares hides what is below.
 static void add_hidden(comp_t *m, const op_t *o, int i)
 {
-    if (o->type == OP_DICE) {
+    if (o->type == OP_CANVAS) {
         rect_t r;
         if (!o->p[4] && m->n < 16 && cut(o->b, m->d->r, &r)) m->hide[m->n++] = (hide_t){ r, i };
         return;
@@ -785,7 +785,7 @@ void compose(const scene_t *s, const frame_t *f, const strip_t *d, tint_t *t)
     comp_t m = { .s = s, .f = f, .d = d, .t = t };
     for (int i = 0; i < f->nops; i++) {
         const op_t *o = &f->ops[i];
-        if (o->type == OP_GLASS || o->type == OP_DICE || (o->type == OP_RR && o->alpha == 255 && o->p[2] > 200)) add_hidden(&m, o, i);
+        if (o->type == OP_GLASS || o->type == OP_CANVAS || (o->type == OP_RR && o->alpha == 255 && o->p[2] > 200)) add_hidden(&m, o, i);
     }
     uint32_t t0 = CYCLES(), t1;
     draw_seen(&m, 0, -1, d->r, 0);
