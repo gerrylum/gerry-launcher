@@ -62,6 +62,22 @@ void sound_knock(const knock_t *k)
     last = (last + 1 + (int)(rnd01() * (KINDS - 1))) % KINDS;
     *v = (voice_t){ .s = made[k->dice][last], .wait = k->after * SOUND_HZ, .step = k->pitch * (.95f + rnd01() * .1f), .gain = gain, .soft = .35f + .65f * sqrtf(g) }; // a gentle knock is duller too
 }
+// The alarm: three rising notes, twice. Each is a pure tone with a short overtone, as of a bar that is struck.
+typedef struct { float now, last, a, b; int wait, left; } bar_t;
+static bar_t bar[12];
+void sound_chime(bool on)
+{
+    if (!on) { // fades within some milliseconds, as cutting it off would click
+        for (int i = 0; i < 12; i++) { bar[i].a *= .985f; bar[i].b *= .985f * .985f; if (bar[i].wait > 0) bar[i].left = 0; else if (bar[i].left > 1200) bar[i].left = 1200; }
+        return;
+    }
+    static const float NOTE[3] = { 1318.5f, 1661.2f, 1975.5f };
+    for (int i = 0; i < 12; i++) {
+        const int k = i / 2, over = i % 2; // 6 strokes
+        const float w = 2 * 3.14159265f * NOTE[k % 3] * (over ? 3.93f : 1) / SOUND_HZ, r = expf(-1000.f / ((over ? 28 : k % 3 == 2 ? 190 : 110) * (float)SOUND_HZ));
+        bar[i] = (bar_t){ .now = 0, .last = -(over ? 5000 : 21000) * sinf(w) / r, .a = 2 * r * cosf(w), .b = r * r, .wait = (k % 3 * .13f + k / 3 * .62f) * SOUND_HZ, .left = SOUND_HZ * (over ? .2f : .85f) };
+    }
+}
 bool sound_mix(int16_t *out, int n, float volume)
 {
     static float sum[256];
@@ -82,6 +98,14 @@ bool sound_mix(int16_t *out, int n, float volume)
             sum[i] += v->low * v->gain;
             v->at += v->step;
         }
+    }
+    for (bar_t *b = bar; b < bar + 12; b++) {
+        if (b->left <= 0) continue;
+        any = true;
+        if (b->wait >= n) { b->wait -= n; continue; }
+        for (int i = b->wait; i < n; i++) { float v = b->a * b->now - b->b * b->last; b->last = b->now; b->now = v; sum[i] += v; }
+        b->left -= n - b->wait;
+        b->wait = 0;
     }
     float g = volume * volume * 1.7f / 32768;
     for (int i = 0; i < n; i++) { // loud moments bend softly instead of breaking

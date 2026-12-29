@@ -27,7 +27,7 @@ enum { OWN_FONTS = 12, MAX_APPS = APPS + MAX_SHELF }; // apps from APPS on are o
 _Static_assert(FONTS == FONT_104_6 + 1 && F104_6 == FONT_104_6 && F50_6 == FONT_50_6 && F20_5 == FONT_20_5, "the names in app.h");
 #define TEXT_BYTES (320 * 1024)
 
-env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "", 0, "", false, false, -1 };
+env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "", 0, "", false, false, -1, 0 };
 EXT_RAM_BSS_ATTR net_t net;
 town_t place;
 bool ui_fahrenheit;
@@ -105,12 +105,12 @@ static int text_asset(const char *s, int fi)
 /* ---------- springs and state ---------- */
 typedef struct { float x, v, t, k, c; bool held; } spring_t;
 #define SPRING(x, k, c) { x, 0, x, k, c, false }
-static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, ready, slide, scroll, press[MAX_APPS], tog[3], lamp[4], sw[6]; } S; // slide: the sheet's rows, scroll: a page, both in 100 px
+static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, ready, slide, scroll, wheel[3], tab, view, laps, alarm, press[MAX_APPS], tog[3], lamp[4], sw[6]; } S; // slide: the sheet's rows, scroll: a page, both in 100 px
 static struct {
     int app, wall;
-    float bri, vol, song, timer_left, song_dt;
-    double timer_end, now;
-    bool play, timer_on, rec;
+    float bri, vol, song, song_dt;
+    double now;
+    bool play, rec;
     int page, list_from; // page within an app; first network shown
     char joining[33];
     uint8_t on, lamps; // bits: wi-fi, nothing, sounds
@@ -119,9 +119,9 @@ static struct {
     int which;         // the app whose page is open
     double asked;      // when "Clear" was tapped the first time
     bool cleared;
-} st = { .dim = 1, .off = 1, .off_usb = 1, .raise = true, .look = true, .app = -1, .bri = .8f, .vol = .55f, .song = 74, .timer_left = 272, .play = true, .on = 5, .lamps = 5 };
+} st = { .dim = 1, .off = 1, .off_usb = 1, .raise = true, .look = true, .app = -1, .bri = .8f, .vol = .55f, .song = 74, .play = true, .on = 5, .lamps = 5 };
 static struct { bool on; int wall; float x, y, r; } spread_;
-enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD, P_SCREEN, P_SOUND, P_TIME, P_ZONE, P_APPS, P_APP, P_UPDATE, P_ABOUT, P_ERASE, PAGES };
+enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD, P_SCREEN, P_SOUND, P_TIME, P_ZONE, P_APPS, P_APP, P_UPDATE, P_ABOUT, P_ERASE, P_NAME, PAGES };
 // the apps on the card, and the one of them that is in memory
 EXT_RAM_BSS_ATTR static shelf_t shelf;
 enum { RUN_NONE, RUN_LOADING, RUN_PREPARING, RUN_READY, RUN_FAILED };
@@ -146,16 +146,38 @@ static struct {
     int n, shift, symbols, key; // key: the one under the finger, -1 for none
     int part;                   // of the page that is touched, -1 for none
     int from;                   // symbols page to go back to after a slide from 123, -1 otherwise
-    bool town, server, repeated, moved, fresh; // neither town nor server: a password
+    bool town, server, naming, repeated, moved, fresh; // none of the first three: a password
     double since;
 } kb = { .key = -1, .part = -1 };
 static bool redraw_all;
+/* the timers and the stopwatch; their screens are further down */
+enum { MAX_TIMERS = 4, NAME = 15, MAX_LAPS = 99 };
+enum { TIMER_RUNS, TIMER_PAUSED, TIMER_DONE };
+typedef struct { int state, total; double end, left; char name[NAME]; } ctimer_t; // total in s. end: when it runs out, or when it did; left while paused, both in ms
+enum { TV_SET, TV_ONE, TV_LIST };
+static struct {
+    ctimer_t t[MAX_TIMERS];
+    int n, view, one;          // view of the timers' half, and the timer that is shown large
+    bool watch;                // the stopwatch's half is shown
+    uint8_t set[3];            // hours, minutes and seconds of the last one, kept over a restart
+    char name[NAME];           // of the next one
+    double rang, chime;        // when the alarm began, and its next sound
+    int strike;                // what the speaker has to do: 1 a round of the alarm, -1 be silent
+    bool hushed;
+    float shaken;
+    bool on;                   // the stopwatch runs
+    double since, before;      // ... since then, and what it had measured before that
+    int laps;
+    double lap[MAX_LAPS];      // the time at the end of each
+} tm = { .set = { 0, 5, 0 } };
 
 static void springs_init(void)
 {
     S.sheet = (spring_t)SPRING(0, 230, 23); S.ctl = (spring_t)SPRING(0, 250, 24); S.card = (spring_t)SPRING(1, 300, 29);
     S.app = (spring_t)SPRING(0, 210, 25); S.lens = (spring_t)SPRING(0, 420, 24);
     S.ready = (spring_t)SPRING(0, 260, 32); S.slide = S.scroll = (spring_t)SPRING(0, 60, 15.5f);
+    for (int i = 0; i < 3; i++) S.wheel[i] = (spring_t)SPRING(tm.set[i], 120, 21);
+    S.tab = (spring_t)SPRING(tm.watch, 300, 32); S.view = (spring_t)SPRING(1, 260, 30); S.laps = (spring_t)SPRING(0, 220, 28); S.alarm = (spring_t)SPRING(0, 200, 27);
     S.bubx = S.buby = (spring_t)SPRING(0, 90, 9);
     for (int i = 0; i < MAX_APPS; i++) S.press[i] = (spring_t)SPRING(1, 520, 20);
     for (int i = 0; i < 3; i++) S.tog[i] = (spring_t)SPRING(st.on >> i & 1, 300, 24);
@@ -181,8 +203,8 @@ static bool step(float dt)
 
 /* ---------- display list ---------- */
 enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + MAX_APPS, CTL = IL0 + MAX_APPS, BR, VO = BR + 3, SB = VO + 3,
-       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, STEPS, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
-enum { MAX_IDS = 304 };
+       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, SOON, SOON_T = SOON + 2, ALARM = SOON_T + 8, STEPS = ALARM + 14, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
+enum { MAX_IDS = 336 };
 _Static_assert((int)V0_END <= (int)MAX_IDS, "ids");
 #define MAX_ITEMS 200
 typedef struct { op_t op; uint16_t id; } item_t;
@@ -289,9 +311,10 @@ static void digit(int id, int d, float x, float y)
 }
 
 /* ---------- things to touch ---------- */
-enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_TIMER, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
+enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
        H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG,
-       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM, H_TALK, H_REPLAY, H_SERVER };
+       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM, H_TALK, H_REPLAY, H_SERVER,
+       H_TAB, H_WHEEL, H_PRESET, H_START, H_NEW, H_LIST, H_ONE, H_PAUSE, H_CANCEL, H_MINUTE, H_NAME, H_NAMED, H_SPELL, H_GO, H_LAP, H_AGAIN, H_SILENT, H_SOON };
 typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t hits_[48];
 static int nhits;
@@ -300,7 +323,7 @@ static void hit(float x, float y, float w, float h, int kind, int i)
     float a = MAX(y + G.y, G.cy0), b = MIN(y + G.y + h, G.cy1); // what is scrolled away can't be touched
     if (nhits < LEN(hits_) && b > a) hits_[nhits++] = (hit_t){ x + G.x, a, w, b - a, kind, i, G.x };
 }
-static bool quiet(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_OWN_DRAG; } // no lens over these
+static bool quiet(int kind) { return kind == H_WHEEL || kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_OWN_DRAG; } // no lens over these
 static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK; }
 
 /* ---------- screens ---------- */
@@ -310,7 +333,6 @@ static const char *const MON[12] = { "January", "February", "March", "April", "M
 static const struct { float f; uint32_t c; } RING[3] = { { .82f, RGB(255, 84, 112) }, { .64f, RGB(79, 224, 168) }, { .91f, RGB(77, 184, 255) } };
 static int weekday(int y, int m, int d) { static const int8_t t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }; y -= m < 3; return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7; }
 static int days_in(int y, int m) { return m == 2 ? 28 + ((y % 4 == 0 && y % 100) || y % 400 == 0) : 30 + ((m + (m > 7)) & 1); }
-static float time_left(void) { return st.timer_on ? MAX(0, (float)((st.timer_end - st.now) / 1000)) : st.timer_left; }
 static uint8_t slot[MAX_APPS]; // place of each app in the sheet; the first three are on the home screen
 enum { HIDDEN = 255 };
 static uint8_t row_of[MAX_APPS]; // every app that is there, in order, hidden ones too
@@ -492,6 +514,7 @@ static void controls(float p)
     G.x = G.y = 0;
 }
 
+static void view_soon(void);
 static void home(void)
 {
     float p = clampf(S.sheet.x, 0, 1.2f);
@@ -502,8 +525,11 @@ static void home(void)
     float x = (SCR_W - w - 7) / 2.f;
     G.a = 1 - ramp(p, .05f, .32f); // gone before the icons fade in, which keeps the busiest frames light
     for (int i = first; i < 5; i++) { digit(DG0 + i, T[i], x, 8); x += A[FIRST_DIGIT + T[i]].w - 7; }
-    snprintf(s, sizeof s, "%s, %d %s", DAY[weekday(env.year, env.month, env.day)], env.day, MON[env.month - 1]);
-    text(DATE, s, SCR_W / 2, 182, F23_6, WHITE, .92f, 1);
+    const char *day = DAY[weekday(env.year, env.month, env.day)], *month = MON[env.month - 1];
+    const bool soon = tm.n || tm.on; // then the date makes room for the time left
+    snprintf(s, sizeof s, soon ? "%.3s, %d %.3s" : "%s, %d %s", day, env.day, month);
+    text(DATE, s, soon ? 104 : SCR_W / 2, 182, F23_6, WHITE, .92f, 1);
+    if (soon) view_soon();
     G.a = 1 - ramp(p, .2f, .6f);
     if (G.a > 0) for (int i = 0; i < 4; i++) {
         float o = (i - S.card.x) * 352, X = 16 + o;
@@ -597,18 +623,6 @@ static void view_weather(void)
         if (st.twelve) snprintf(s, sizeof s, "%d%s", (w->hour[i] + 11) % 12 + 1, w->hour[i] % 24 < 12 ? "am" : "pm"); else snprintf(s, sizeof s, "%02d", w->hour[i] % 100);
         text(V0 + 16 + i, s, x, 388, F20_5, WHITE, .7f, 1);
     }
-}
-static void view_timer(void)
-{
-    float l = time_left();
-    int n = (int)ceilf(l);
-    char s[24];
-    arc(V0, SCR_W / 2, 216, 112, 8, 1, WHITE, .14f);
-    arc(V0 + 1, SCR_W / 2, 216, 112, 8, l / 300, RGB(255, 177, 74), 1);
-    snprintf(s, sizeof s, "%d:%02d", n / 60, n % 60);
-    text(V0 + 2, s, SCR_W / 2, 212, F68_6, WHITE, 1, 1);
-    text(V0 + 3, st.timer_on ? "Tap to pause" : l > 0 ? "Tap to start" : "Done, tap to reset", SCR_W / 2, 372, F22_6, WHITE, .85f, 1);
-    hit(40, 90, 288, 310, H_TIMER, 0);
 }
 static void view_activity(void)
 {
@@ -754,13 +768,14 @@ static int keys(kkey_t *k)
         k[n++] = (kkey_t){ 24 + i * 320.f / (len - 1), 190 + r * 94 + (i & 1 ? 16 : -16), set[r][i], r, i };
     return n;
 }
-enum { KEYS_PASSWORD, KEYS_TOWN, KEYS_SERVER };
+enum { KEYS_PASSWORD, KEYS_TOWN, KEYS_SERVER, KEYS_NAME };
 static void open_keys(int what)
 {
     const bool town = what == KEYS_TOWN;
     memset(&kb, 0, sizeof kb);
-    kb.town = town; kb.key = kb.from = kb.part = -1; kb.shift = town ? SH_ONCE : SH_OFF;
+    kb.town = town; kb.key = kb.from = kb.part = -1; kb.shift = town || what == KEYS_NAME ? SH_ONCE : SH_OFF;
     if (what == KEYS_SERVER) { kb.server = true; kb.symbols = 1; strcpy(kb.text, ui_server); kb.n = strlen(kb.text); }
+    if (what == KEYS_NAME) kb.naming = true;
     kb.fresh = true;
     st.page = P_KEYS;
 }
@@ -776,7 +791,7 @@ static int key_at(float x, float y)
     }
     return best;
 }
-static bool keys_ready(void) { return kb.server ? kb.n > 3 || (!kb.n && ui_server[0]) : kb.n > (kb.town ? 1 : 7); }
+static bool keys_ready(void) { return kb.naming ? kb.n > 0 : kb.server ? kb.n > 3 || (!kb.n && ui_server[0]) : kb.n > (kb.town ? 1 : 7); }
 static void take_server(const char *s) // only the name or number and the port matter
 {
     if (!strncmp(s, "http://", 7)) s += 7;
@@ -785,13 +800,14 @@ static void take_server(const char *s) // only the name or number and the port m
 }
 static void press_key(int c)
 {
-    int most = kb.town ? 40 : kb.server ? TALK_SERVER - 1 : 63;
+    int most = kb.naming ? NAME - 1 : kb.town ? 40 : kb.server ? TALK_SERVER - 1 : 63;
     switch (c) {
     case K_SHIFT: if (kb.symbols) kb.symbols = 3 - kb.symbols; else kb.shift = (kb.shift + 1) % 3; break;
     case K_SET: kb.symbols = !kb.symbols; break;
     case K_DEL: if (kb.n) kb.text[--kb.n] = 0; break;
     case K_GO:
-        if (kb.server) { if (keys_ready()) { take_server(kb.text); st.page = P_MAIN; } }
+        if (kb.naming) { if (kb.n) { memcpy(tm.name, kb.text, NAME); tm.name[NAME - 1] = 0; st.page = P_MAIN; } }
+        else if (kb.server) { if (keys_ready()) { take_server(kb.text); st.page = P_MAIN; } }
         else if (kb.town) { if (kb.n < 2) return; net.find = FIND_BUSY; net.ntowns = 0; st.page = P_TOWNS; ask(CMD_FIND, kb.text, 0); }
         else { if (kb.n < 8) return; net.state = NET_JOINING; strcpy(net.ssid, st.joining); st.page = P_NETWORK; ask(CMD_JOIN, st.joining, kb.text); }
         break;
@@ -888,10 +904,11 @@ static void view_keys(void)
     snprintf(part, sizeof part, "%.43s", t);
     float end = 32;
     if (kb.n) { int a = text_asset(part, F23_5); text(V0 + 1, part, 30, 101, F23_5, WHITE, 1, 0); if (a >= 0) end = 30 + A[a].w - 2; }
-    else if (!next[0]) text(V0 + 1, kb.server ? "Address" : kb.town ? "Town or city" : "Password", 36, 101, F23_5, WHITE, .45f, 0);
+    else if (!next[0]) text(V0 + 1, kb.naming ? "Name" : kb.server ? "Address" : kb.town ? "Town or city" : "Password", 36, 101, F23_5, WHITE, .45f, 0);
     if (next[0]) { int a = text_asset(next, F23_5); text(V0 + 4, next, end - 2, 101, F23_5, WHITE, .5f, 0); if (a >= 0) end += A[a].w - 4; }
     rr(V0 + 2, end + 1, 90, 2, 23, 1, RGB(120, 200, 255), 1);
-    if (kb.server) snprintf(s, sizeof s, "Like 192.168.1.20");
+    if (kb.naming) snprintf(s, sizeof s, "Up to %d characters", NAME - 1);
+    else if (kb.server) snprintf(s, sizeof s, "Like 192.168.1.20");
     else if (kb.town) snprintf(s, sizeof s, "Add a state like this: Austin, TX");
     else if (ready) { plain_text(s, st.joining, 34); }
     else snprintf(s, sizeof s, "At least 8 characters");
@@ -982,31 +999,33 @@ static void view_towns(void)
     text(V0 + 3, "Weather data by Open-Meteo.com", SCR_W / 2, 412, F20_5, WHITE, .6f, 1);
 }
 /* ---------- settings: pages that scroll ---------- */
-static struct { float at[PAGES + 1], most, low; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px. low: where a finger no longer scrolls. The assistant's text is the last page
+static struct { float at[PAGES + 2], most, low, top; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px. low: where a finger no longer scrolls. top: where it begins. The assistant's text and the laps are the last pages
 void (*ui_system)(int what);
 void (*ui_clear)(const char *id);
 static const int DIM[4] = { 15, 30, 60, 0 }, OFF[4] = { 60, 120, 300, 600 }, OFF_USB[4] = { 120, 600, 3600, 0 };
 static const uint32_t MINT = RGB(120, 240, 200), PEACH = RGB(255, 170, 120);
 static void turn_page(void) // going back finds the page where it was left
 {
-    int page = st.app == 8 ? st.page : st.app == 9 && !st.page ? PAGES : -1;
+    int page = st.app == 8 ? st.page : st.app == 9 && !st.page ? PAGES : st.app == 2 && st.page ? st.page : st.app == 2 && tm.watch ? PAGES + 1 : -1;
     if (page == sc.page) return;
     if (sc.page >= 0) sc.at[sc.page] = S.scroll.x;
     S.scroll.x = S.scroll.t = page >= 0 && sc.back ? sc.at[page] : 0;
     S.scroll.v = 0; S.scroll.held = false;
     sc.page = page; sc.back = false; sc.most = 0;
 }
-static void scroll_begin(void)
+static void scroll_from(float top)
 {
-    G.cy0 = MAX(G.cy0, 70 + G.y);
+    sc.top = top;
+    G.cy0 = MAX(G.cy0, top + G.y);
     G.y = rnd(G.y - S.scroll.x * 100);
 }
+static void scroll_begin(void) { scroll_from(70); }
 static void scroll_end_at(float bottom, float end) // of the last thing on the page, as if it were not scrolled; and of what can be seen
 {
     sc.most = MAX(0, bottom - end) / 100; sc.low = end - 12;
     if (!S.scroll.held) S.scroll.t = clampf(S.scroll.t, 0, sc.most);
     if (sc.most <= 0) return;
-    float all = bottom - 70, see = end - 70, h = MAX(24, see * see / all), y = 78 + (see - 16 - h) * clampf(S.scroll.x / sc.most, 0, 1);
+    float all = bottom - sc.top, see = end - sc.top, h = MAX(24, see * see / all), y = sc.top + 8 + (see - 16 - h) * clampf(S.scroll.x / sc.most, 0, 1);
     G.y += rnd(S.scroll.x * 100);
     rr(V0 + 139, 357, y, 3, h, 1.5f, WHITE, .3f);
 }
@@ -1361,6 +1380,374 @@ static void view_talk(void)
     rr(V0 + 21, 150, 348, 68, 68, 34, state == TALK_LISTENING ? RGB(232, 66, 50) : WHITE, rest ? .95f : state == TALK_LISTENING ? 1 : .2f);
     if (rest) image(V0 + 22, IMG_MIC, 184, 382, 1); else rr(V0 + 22, 172, 370, 24, 24, 6, WHITE, 1);
 }
+/* ---------- timers, stopwatch and alarm ---------- */
+#define AMBER RGB(255, 177, 74)
+enum { RING_MS = 120000, CHIME_MS = 2400, WHEEL_Y = 180, WHEEL_ROW = 44 };
+static const char *const NAMES[] = { "No name", "Tea", "Coffee", "Eggs", "Pasta", "Oven", "Laundry", "Workout", "Focus", "Break", "Nap" }; // to pick from
+
+static int first_done(void) // the one whose alarm is shown, -1 for none
+{
+    int k = -1;
+    for (int i = 0; i < tm.n; i++) if (tm.t[i].state == TIMER_DONE && (k < 0 || tm.t[i].end < tm.t[k].end)) k = i;
+    return k;
+}
+static bool rings(void) { return first_done() >= 0; }
+static double timer_left(const ctimer_t *t) { return t->state == TIMER_RUNS ? MAX(0, t->end - st.now) : t->state == TIMER_PAUSED ? t->left : 0; } // in ms
+static void timers_view(int v)
+{
+    if (v == tm.view) return;
+    tm.view = v;
+    S.view.x = S.view.v = 0; S.view.t = 1; // the new one fades in
+}
+static void timers_shown(void) { tm.one = MIN(tm.one, MAX(0, tm.n - 1)); timers_view(!tm.n ? TV_SET : tm.n > 1 ? TV_LIST : TV_ONE); S.view.x = 1; S.view.v = 0; }
+static void timer_remove(int i)
+{
+    memmove(&tm.t[i], &tm.t[i + 1], (tm.n - 1 - i) * sizeof tm.t[0]);
+    tm.n--;
+    if (tm.one > i) tm.one--; else if (tm.one == i || !tm.n) { if (tm.view != TV_SET) timers_view(!tm.n ? TV_SET : tm.n > 1 ? TV_LIST : TV_ONE); tm.one = 0; }
+    if (tm.view == TV_LIST && tm.n == 1) timers_view(TV_ONE);
+}
+static void timer_pause(ctimer_t *t)
+{
+    if (t->state == TIMER_RUNS) { t->left = timer_left(t); t->state = TIMER_PAUSED; }
+    else if (t->state == TIMER_PAUSED) { t->end = st.now + t->left; t->state = TIMER_RUNS; }
+}
+static void timer_minute(ctimer_t *t)
+{
+    if (t->state == TIMER_DONE) { t->state = TIMER_RUNS; t->end = st.now + 60000; t->total = 60; return; }
+    if (timer_left(t) > 86340e3) return;
+    if (t->state == TIMER_RUNS) t->end += 60000; else t->left += 60000;
+    t->total += 60;
+}
+static int wheel_value(int i) { const int n = i ? 60 : 24, v = rnd(S.wheel[i].t) % n; return v < 0 ? v + n : v; }
+static void wheels_read(void) { for (int i = 0; i < 3; i++) tm.set[i] = wheel_value(i); }
+static void wheels_to(int seconds) // the short way round
+{
+    const int v[3] = { seconds / 3600 % 24, seconds / 60 % 60, seconds % 60 };
+    for (int i = 0; i < 3; i++) {
+        const int n = i ? 60 : 24;
+        int d = v[i] - wheel_value(i);
+        if (d > n / 2) d -= n;
+        if (d < -n / 2) d += n;
+        S.wheel[i].t = rnd(S.wheel[i].t) + d;
+    }
+    wheels_read();
+}
+static void timer_start(void)
+{
+    const int total = tm.set[0] * 3600 + tm.set[1] * 60 + tm.set[2];
+    if (!total || tm.n == MAX_TIMERS) return;
+    ctimer_t *t = &tm.t[tm.n];
+    *t = (ctimer_t){ .state = TIMER_RUNS, .total = total, .end = st.now + total * 1000. };
+    memcpy(t->name, tm.name, NAME);
+    tm.name[0] = 0;
+    tm.one = tm.n++;
+    timers_view(TV_ONE);
+}
+static bool timers_step(double ms) // true when one has just run out
+{
+    bool now = false;
+    for (int i = 0; i < tm.n; i++) if (tm.t[i].state == TIMER_RUNS && ms >= tm.t[i].end) { tm.t[i].state = TIMER_DONE; now = true; }
+    if (now) { tm.rang = tm.chime = ms; tm.hushed = false; tm.shaken = 0; }
+    S.alarm.t = rings();
+    return now;
+}
+static void alarm_sound(bool on, double ms)
+{
+    if (!on || tm.hushed || ms < tm.chime) return;
+    tm.strike = 1;
+    tm.chime = ms + CHIME_MS;
+}
+static void alarm_stop(void)
+{
+    const int i = first_done();
+    if (i >= 0) timer_remove(i);
+    tm.strike = -1;
+    tm.rang = st.now; tm.chime = st.now + 400; tm.hushed = false; tm.shaken = 0; // if another one ran out too, it is next
+}
+static bool alarm_shaken(float g, float dt) // about a third of a second of real shaking
+{
+    tm.shaken = g > .8f ? tm.shaken + dt : MAX(0, tm.shaken - dt * .5f);
+    if (tm.shaken > .3f) alarm_stop();
+    return false;
+}
+static double watch_ms(double t) { return tm.before + (tm.on ? MAX(0, t - tm.since) : 0); }
+static void watch_go(double t)
+{
+    if (tm.on) tm.before = watch_ms(t);
+    tm.since = t;
+    tm.on = !tm.on;
+}
+static void watch_lap(double t) // starts over while it is stopped
+{
+    if (!tm.on) { tm.before = 0; tm.laps = 0; S.laps.t = 0; S.scroll.t = 0; return; }
+    if (tm.laps == MAX_LAPS) return;
+    tm.lap[tm.laps++] = watch_ms(t);
+    S.laps.t = 1; S.scroll.t = 0;
+}
+
+static float digits(int id, const char *s, float x, float y, int fi, uint32_t c, float al, int align) // one picture per character, all digits equally wide. Takes an id for each. Returns the width
+{
+    int wide = 0;
+    float w = 0;
+    for (int d = '0'; d <= '9'; d++) wide = MAX(wide, (int)glyph(&font[fi], d)->adv);
+    for (const char *p = s; *p; p++) w += (*p >= '0' && *p <= '9' ? wide : (int)glyph(&font[fi], *p)->adv) / 256.f;
+    x -= w * align / 2;
+    for (const char *p = s; *p; p++) {
+        const char one[2] = { *p };
+        const float a = (*p >= '0' && *p <= '9' ? wide : (int)glyph(&font[fi], *p)->adv) / 256.f;
+        text(id + (int)(p - s), one, x + a / 2, y, fi, c, al, 1);
+        x += a;
+    }
+    return w;
+}
+static void span(char *s, size_t n, int t) // 1:02:03 or 2:03
+{
+    if (t >= 3600) snprintf(s, n, "%d:%02d:%02d", t / 3600 % 100, t / 60 % 60, t % 60); else snprintf(s, n, "%d:%02d", t / 60, t % 60);
+}
+static void span_name(char *s, size_t n, int t) // 1 h 5 min
+{
+    const int h = t / 3600, m = t / 60 % 60, c = t % 60;
+    int k = 0;
+    s[0] = 0;
+    if (h) k += snprintf(s + k, n - k, "%d h ", h);
+    if (m) k += snprintf(s + k, n - k, "%d min ", m);
+    if (c) k += snprintf(s + k, n - k, "%d s ", c);
+    if (k) s[k - 1] = 0;
+}
+static int left_seconds(const ctimer_t *t) { return (int)ceil(timer_left(t) / 1000 - .001); }
+static float left_part(const ctimer_t *t, float r) // of the ring, in steps of half a pixel so that it is not drawn more often than one can see
+{
+    const float steps = roundf(PI2 * r * 2);
+    return clampf(roundf((float)(timer_left(t) / (t->total * 1000.)) * steps) / steps, 0, 1);
+}
+static void button(int id, const char *s, float x, float w, int look, int kind, int i) // look: 0 quiet, 1 strong, 2 not now. Takes two ids
+{
+    rr(id, x, 352, w, 58, 29, look == 1 ? AMBER : WHITE, look == 1 ? .95f : look ? .07f : .16f);
+    text(id + 1, s, x + w / 2, 381, F23_6, look == 1 ? INK : WHITE, look == 2 ? .4f : 1, 1);
+    if (look != 2) hit(x - 4, 344, w + 8, 72, kind, i);
+}
+static void sign_pause(int id, float x, float y, float s, bool paused, uint32_t c) // two bars, or a word is too long. Takes six ids
+{
+    if (!paused) { rr(id, x - s * .7f, y - s, s * .5f, s * 2, s * .2f, c, 1); rr(id + 1, x + s * .2f, y - s, s * .5f, s * 2, s * .2f, c, 1); return; }
+    for (int i = 0; i < 6; i++) rr(id + i, x - s * .6f + i * s * .25f, y - s + i * s * .165f, s * .3f, s * 2 - i * s * .33f, 1, c, 1); // a triangle to start it
+}
+static void timer_set(int v)
+{
+    char s[24];
+    static const float X[3] = { 70, 184, 298 };
+    static const char *const UNIT[3] = { "h", "min", "s" };
+    rr(v, 16, WHEEL_Y - 24, 336, 48, 22, WHITE, .13f);
+    for (int i = 0; i < 3; i++) {
+        const int n = i ? 60 : 24, at = rnd(S.wheel[i].x);
+        for (int k = -2; k <= 2; k++) {
+            const float turn = (at + k - S.wheel[i].x) * .62f, near = cosf(turn); // the numbers sit on a drum
+            if (fabsf(turn) > 1.35f) continue;
+            const int d = ((at + k) % n + n) % n, id = v + 1 + i * 10 + (k + 2) * 2;
+            const float size = 44 * mix(.55f, 1, near), y = WHEEL_Y + sinf(turn) * 72, al = near * near * near, w = size * .3f;
+            const uint32_t c = fabsf(turn) < .3f ? WHITE : RGB(255, 222, 184);
+            if (i || d > 9) key_picture(id, '0' + d / 10 - 33, X[i] - 18 - w, y, size, c, al);
+            key_picture(id + 1, '0' + d % 10 - 33, X[i] - 18 + w, y, size, c, al);
+        }
+        text(v + 31 + i, UNIT[i], X[i] + 13, WHEEL_Y + 6, F20_6, WHITE, .7f, 0);
+        hit(X[i] - 57, 112, 114, 136, H_WHEEL, i);
+    }
+    static const uint8_t P[4] = { 1, 5, 10, 25 };
+    const int total = tm.set[0] * 3600 + tm.set[1] * 60 + tm.set[2];
+    for (int i = 0; i < 4; i++) {
+        snprintf(s, sizeof s, "%d min", P[i]);
+        const float x = 16 + i * 86;
+        const bool this = total == P[i] * 60;
+        rr(v + 34 + i * 2, x, 252, 78, 40, 20, WHITE, this ? .9f : .14f);
+        text(v + 35 + i * 2, s, x + 39, 272, F20_6, this ? INK : WHITE, 1, 1);
+        hit(x - 4, 248, 86, 48, H_PRESET, P[i]);
+    }
+    rr(v + 42, 16, 300, 336, 42, 20, WHITE, .1f);
+    text(v + 43, "Name", 34, 321, F21_6, WHITE, .7f, 0);
+    text(v + 44, tm.name[0] ? tm.name : "None", 314, 321, F21_6, WHITE, tm.name[0] ? 1 : .6f, 2);
+    text(v + 45, ">", 334, 320, F21_6, WHITE, .45f, 2);
+    hit(16, 297, 336, 47, H_NAME, 0);
+    if (tm.n) { button(v + 46, "Back", 16, 124, 0, H_LIST, 0); button(v + 48, "Start", 150, 202, total ? 1 : 2, H_START, 0); }
+    else button(v + 48, "Start", 16, 336, total ? 1 : 2, H_START, 0);
+}
+static void timer_one(int v)
+{
+    const ctimer_t *t = &tm.t[tm.one];
+    const int l = left_seconds(t);
+    const bool paused = t->state == TIMER_PAUSED;
+    const uint32_t c = l <= 10 && !paused ? RGB(255, 112, 84) : AMBER;
+    char s[24], at[12];
+    arc(v, SCR_W / 2, 230, 108, 6, 1, WHITE, .14f);
+    arc(v + 1, SCR_W / 2, 230, 108, 6, left_part(t, 108), c, paused ? .5f : 1);
+    if (t->name[0]) snprintf(s, sizeof s, "%s", t->name); else span_name(s, sizeof s, t->total);
+    text(v + 2, s, SCR_W / 2, 174, F21_6, WHITE, .85f, 1);
+    span(s, sizeof s, l);
+    digits(v + 3, s, SCR_W / 2, 228, l < 3600 ? F68_6 : F50_6, WHITE, paused ? .6f : 1, 1);
+    if (paused) snprintf(s, sizeof s, "Paused");
+    else { const int m = (int)((env.hour * 3600 + env.min * 60 + env.sec + timer_left(t) / 1000) / 60) % 1440; clock_text(at, sizeof at, m / 60, m % 60); snprintf(s, sizeof s, "Until %s", at); }
+    text(v + 11, s, SCR_W / 2, 284, F21_5, WHITE, .75f, 1);
+    if (tm.n < MAX_TIMERS) {
+        rr(v + 12, 306, 120, 46, 46, 23, WHITE, .16f);
+        rr(v + 13, 320, 141.5f, 18, 3, 1.5f, WHITE, 1); rr(v + 14, 327.5f, 134, 3, 18, 1.5f, WHITE, 1);
+        hit(292, 112, 76, 66, H_NEW, 0);
+    }
+    if (tm.n > 1) {
+        rr(v + 15, 16, 120, 46, 46, 23, WHITE, .16f);
+        for (int i = 0; i < 3; i++) rr(v + 16 + i, 30, 135 + i * 7, 18, 3, 1.5f, WHITE, 1);
+        hit(0, 112, 76, 66, H_LIST, 0);
+    }
+    button(v + 20, "Cancel", 16, 108, 0, H_CANCEL, tm.one);
+    button(v + 22, "+1 min", 130, 108, 0, H_MINUTE, tm.one);
+    button(v + 24, paused ? "Resume" : "Pause", 244, 108, 1, H_PAUSE, tm.one);
+}
+static void timer_list(int v)
+{
+    char s[24];
+    for (int i = 0; i < tm.n; i++, v += 17) {
+        const ctimer_t *t = &tm.t[i];
+        const float y = 116 + i * 58;
+        const bool paused = t->state == TIMER_PAUSED;
+        rr(v, 16, y, 336, 52, 20, WHITE, .14f);
+        arc(v + 1, 44, y + 26, 15, 2.5f, 1, WHITE, .18f);
+        arc(v + 2, 44, y + 26, 15, 2.5f, left_part(t, 15), AMBER, paused ? .5f : 1);
+        if (t->name[0]) snprintf(s, sizeof s, "%s", t->name); else span_name(s, sizeof s, t->total);
+        text(v + 3, s, 70, y + 26, F21_6, WHITE, 1, 0);
+        hit(10, y - 3, 278, 58, H_ONE, i);
+        span(s, sizeof s, left_seconds(t));
+        digits(v + 4, s, 292, y + 26, F24_6, WHITE, paused ? .55f : 1, 2);
+        sign_pause(v + 11, 324, y + 26, 10, paused, WHITE);
+        hit(296, y - 3, 72, 58, H_PAUSE, i);
+    }
+    button(V0 + 5, tm.n < MAX_TIMERS ? "New timer" : "No room for more", 16, 336, tm.n < MAX_TIMERS ? 1 : 2, H_NEW, 0);
+}
+static void lap_row(int id, float y, int k, double ms, double all, uint32_t c, bool runs) // takes 3 ids, or 9 while it runs
+{
+    char s[20];
+    if (!seen(y, 36)) return;
+    snprintf(s, sizeof s, "Lap %d", k + 1);
+    text(id, s, 28, y + 18, F21_6, WHITE, .7f, 0);
+    long long h = (long long)(ms / 10);
+    if (h < 360000) snprintf(s, sizeof s, "%d:%02d.%02d", (int)(h / 6000), (int)(h / 100 % 60), (int)(h % 100)); else span(s, sizeof s, (int)(h / 100));
+    if (runs) digits(id + 1, s, 226, y + 18, F22_6, c, 1, 2); else text(id + 1, s, 228, y + 18, F22_6, c, 1, 2);
+    if (runs) return;
+    span(s, sizeof s, (int)(all / 1000));
+    text(id + 2, s, 338, y + 18, F21_5, WHITE, .7f, 2);
+}
+static void view_watch(int v)
+{
+    const double t = watch_ms(st.now);
+    const long long h = (long long)(t / 10);
+    const float q = clampf(S.laps.x, 0, 1), cx = SCR_W / 2, cy = 230;
+    char s[20], c[4];
+    if (q < 1) { // a dot goes round once a minute
+        const float al = 1 - ramp(q, 0, .5f);
+        arc(v, cx, cy, 108, 6, 1, WHITE, .14f * al);
+        for (int i = 5; i >= 0; i--) {
+            const float a = (float)fmod(t / 60000, 1) * PI2 - i * .075f, r = 7 - i * .8f;
+            if (t > 0) rr(v + 1 + i, cx + sinf(a) * 108 - r, cy - cosf(a) * 108 - r, r * 2, r * 2, r, AMBER, al * (i ? .5f - i * .08f : 1));
+        }
+    }
+    const int sec = (int)(h / 100), big = sec < 3600 ? F68_6 : F50_6;
+    span(s, sizeof s, sec);
+    snprintf(c, sizeof c, "%02d", (int)(h % 100));
+    const float y = mix(222, 150, q), w = digits(v + 7, s, cx - 24 * q, y, big, WHITE, 1, 1);
+    digits(v + 15, c, mix(cx - 18, cx - 24 + w / 2 + 10, q), y + mix(54, 9, q), F30_7, AMBER, 1, 0);
+    if (q > 0) {
+        const float a = G.a, X = G.x, Y = G.y, y0 = G.cy0, y1 = G.cy1;
+        int best = 0, worst = 0;
+        G.a *= ramp(q, .4f, 1);
+        G.cy1 = MIN(G.cy1, 344 + Y);
+        scroll_from(194);
+        for (int i = 1; i < tm.laps; i++) {
+            #define LAP(i) (tm.lap[i] - ((i) ? tm.lap[(i) - 1] : 0))
+            if (LAP(i) < LAP(best)) best = i;
+            if (LAP(i) > LAP(worst)) worst = i;
+        }
+        const double last = tm.laps ? tm.lap[tm.laps - 1] : 0;
+        if (tm.laps) lap_row(v + 18, 196, tm.laps, t - last, t, WHITE, true);
+        for (int i = tm.laps - 1, row = 1; i >= 0; i--, row++) lap_row(v + 30 + row % 6 * 3, 196 + row * 36, i, LAP(i), tm.lap[i], tm.laps > 1 && i == best ? MINT : tm.laps > 1 && i == worst ? PEACH : WHITE, false);
+        scroll_end_at(196 + (tm.laps + 1) * 36, 344);
+        G.a = a; G.x = X; G.y = Y; G.cy0 = y0; G.cy1 = y1;
+    } else sc.most = 0;
+    button(v + 55, tm.on || !t ? "Lap" : "Reset", 16, 124, tm.on ? tm.laps < MAX_LAPS ? 0 : 2 : t > 0 ? 0 : 2, H_LAP, 0);
+    button(v + 57, tm.on ? "Stop" : t > 0 ? "Resume" : "Start", 150, 202, 1, H_GO, 0);
+}
+static void view_timer(void)
+{
+    static const char *const N[2] = { "Timer", "Stopwatch" };
+    const float k = clampf(S.tab.x, 0, 1), X = G.x, a = G.a, Y = G.y;
+    rr(V0, 16, 72, 336, 36, 18, WHITE, .12f);
+    rr(V0 + 1, 18 + 168 * k, 74, 164, 32, 16, WHITE, .9f);
+    for (int i = 0; i < 2; i++) { text(V0 + 2 + i, N[i], 100 + i * 168, 90, F21_6, (k > .5f) == i ? INK : WHITE, 1, 1); hit(10 + i * 174, 64, 174, 48, H_TAB, i); }
+    if (k < 1) {
+        const float e = clampf(S.view.x, 0, 1);
+        G.x = X - rnd(k * SCR_W); G.a = a * e; G.y = Y + rnd((1 - e) * 14);
+        const int v = V0 + 10;
+        if (tm.view == TV_SET || !tm.n) timer_set(v); else if (tm.view == TV_LIST) timer_list(v); else timer_one(v);
+        G.a = a; G.y = Y;
+    }
+    if (k > 0) { G.x = X + rnd((1 - k) * SCR_W); view_watch(V0 + 79); }
+    G.x = X;
+}
+static void view_name(void) // what the next timer is for
+{
+    scroll_begin();
+    const int n = LEN(NAMES) + 1;
+    for (int i = 0; i < n; i++) {
+        const float x = 16 + i % 2 * 172, y = 78 + i / 2 * 58;
+        if (!seen(y, 52)) continue;
+        const bool last = i == n - 1, this = !last && !strcmp(i ? NAMES[i] : "", tm.name);
+        rr(V0 + i * 2, x, y, 164, 52, 20, WHITE, this ? .92f : .15f);
+        text(V0 + i * 2 + 1, last ? "Type it" : NAMES[i], x + 82, y + 26, F22_6, this ? INK : last ? AMBER : WHITE, 1, 1);
+        hit(x - 4, y - 3, 172, 58, last ? H_SPELL : H_NAMED, i);
+    }
+    scroll_end(78 + (n + 1) / 2 * 58);
+}
+static void view_soon(void) // on the home screen, beside the date
+{
+    char s[20];
+    int k = -1;
+    for (int i = 0; i < tm.n; i++) if (tm.t[i].state != TIMER_DONE && (k < 0 || (tm.t[i].state == TIMER_PAUSED) < (tm.t[k].state == TIMER_PAUSED)
+        || (tm.t[i].state == tm.t[k].state && timer_left(&tm.t[i]) < timer_left(&tm.t[k])))) k = i; // the next one to run out
+    if (k < 0 && !tm.on) return;
+    const bool still = k >= 0 && tm.t[k].state == TIMER_PAUSED;
+    span(s, sizeof s, k >= 0 ? left_seconds(&tm.t[k]) : (int)(watch_ms(st.now) / 1000));
+    rr(SOON, 194, 165, 142, 34, 17, 0, .4f);
+    arc(SOON + 1, 214, 182, 8, 2, k >= 0 ? left_part(&tm.t[k], 8) : 1, AMBER, still ? .5f : 1);
+    digits(SOON_T, s, 278, 182, F24_6, AMBER, still ? .55f : 1, 1);
+    hit(184, 156, 162, 48, H_SOON, 0);
+}
+static void view_alarm(void) // over everything else
+{
+    static ctimer_t t; // stays while it fades out
+    char s[40];
+    const int k = first_done();
+    const float e = clampf(S.alarm.x, 0, 1);
+    if (k >= 0) t = tm.t[k];
+    if (e <= .01f) return;
+    int more = -1;
+    for (int i = 0; i < tm.n; i++) more += tm.t[i].state == TIMER_DONE;
+    const bool loud = k >= 0 && !tm.hushed && st.now - tm.rang < RING_MS;
+    if (k >= 0) { nhits = 0; hit(0, 0, SCR_W, SCR_H, H_SILENT, 0); }
+    G.a = e;
+    rr(ALARM, 0, 0, SCR_W, SCR_H, 0, RGB(20, 9, 2), 1);
+    const double tick = floor(st.now / 1000 * 30) / 30;
+    for (int i = 0; i < 2 && loud; i++) { // rings spread from the clock
+        const float p = (float)fmod((tick - floor(tm.rang / 1000)) / 2.4 + i * .5, 1);
+        arc(ALARM + 1 + i, SCR_W / 2, 124, 46 + p * 62, 2.5f, 1, AMBER, .7f * (1 - p) * ramp(p, 0, .15f));
+    }
+    app_icon(ALARM + 3, 2, SCR_W / 2 + (loud ? 4 * sinf((float)fmod(tick * 38, PI2)) * (fmod(tick, 1.2) < .6) : 0), 124, 78, 1);
+    if (t.name[0]) snprintf(s, sizeof s, "%s", t.name); else snprintf(s, sizeof s, "Time\2s up");
+    text(ALARM + 4, s, SCR_W / 2, 256, F30_7, WHITE, 1, 1);
+    const int ago = (int)((st.now - t.end) / 60000);
+    span_name(s, sizeof s, t.total);
+    if (more > 0) snprintf(s + strlen(s), sizeof s - strlen(s), ", and %d more", more);
+    else if (ago > 0) snprintf(s + strlen(s), sizeof s - strlen(s), ", %d min ago", ago);
+    else snprintf(s + strlen(s), sizeof s - strlen(s), " timer");
+    text(ALARM + 5, s, SCR_W / 2, 296, F22_5, WHITE, .75f, 1);
+    if (k >= 0) { button(ALARM + 6, "+1 min", 16, 124, 0, H_AGAIN, 0); button(ALARM + 8, "Stop", 150, 202, 1, H_CANCEL, k); }
+    G.a = 1;
+}
 static void page_view(void)
 {
     switch (st.page) {
@@ -1379,13 +1766,14 @@ static void page_view(void)
     case P_UPDATE: view_update(); break;
     case P_ABOUT: view_about(); break;
     case P_ERASE: view_erase(); break;
+    case P_NAME: view_name(); break;
     }
 }
 static const char *page_name(void)
 {
-    static const char *const N[] = { "Screen", "Sound", "Date and time", "Time zone", "Apps", "App", "Updates", "About", "Reset" };
+    static const char *const N[] = { "Screen", "Sound", "Date and time", "Time zone", "Apps", "App", "Updates", "About", "Reset", "Name" };
     if (st.page >= P_SCREEN) return N[st.page - P_SCREEN];
-    return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : kb.server ? "Server" : "Password";
+    return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : kb.naming ? "Name" : kb.server ? "Server" : "Password";
 }
 static void open_wifi(void)
 {
@@ -1395,7 +1783,7 @@ static void open_wifi(void)
 static void go_back(void)
 {
     switch (st.page) {
-    case P_KEYS: st.page = kb.server ? P_MAIN : kb.town ? st.app == 1 ? P_MAIN : P_NETWORK : P_WIFI; break;
+    case P_KEYS: st.page = kb.naming ? P_NAME : kb.server ? P_MAIN : kb.town ? st.app == 1 ? P_MAIN : P_NETWORK : P_WIFI; break;
     case P_TOWNS: open_keys(KEYS_TOWN); break;
     case P_NETWORK: open_wifi(); break;
     case P_CLOCK: case P_ZONE: st.page = P_TIME; break;
@@ -1406,7 +1794,7 @@ static void go_back(void)
     sc.back = true;
 }
 
-enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_OWN, M_SLIDE, M_SCROLL };
+enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_OWN, M_SLIDE, M_SCROLL, M_WHEEL };
 static struct { bool down, longp; float x, y, x0, y0, gx, gy, s0, path; double t0; int mode, n, icon; hit_t hot; bool hit; spring_t *s; struct { float x, y; double t; } h[12]; } F;
 
 /* ---------- apps from the memory card ---------- */
@@ -1468,7 +1856,7 @@ bool ui_app_saved(char id[16], void *data, size_t *n)
     *n = keep.n;
     return true;
 }
-static void own_knock(const knock_t *k) { if (run.nknocks < LEN(run.knock)) run.knock[run.nknocks++] = *k; }
+static void own_knock(const knock_t *k) { if (k->pitch > 0 && run.nknocks < LEN(run.knock)) run.knock[run.nknocks++] = *k; }
 static void own_sound_soon(void) { run.wake = true; }
 int ui_knocks(knock_t *o, int most) { int n = MIN(run.nknocks, most); memcpy(o, run.knock, n * sizeof *o); run.nknocks = 0; return n; }
 bool ui_sound_soon(void) { bool w = run.wake; run.wake = false; return w; }
@@ -1589,8 +1977,8 @@ static void own_app(float e, float x, float y, float w, float h, float ix, float
     G.a = 1; G.y = 0; G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
 }
 static bool own_out(void) { return own_runs() && S.app.t == 1 && S.app.x > .9f; }
-bool ui_wants_motion(void) { return own_out() && run.a->motion && (!run.a->wants_motion || run.a->wants_motion()); }
-bool ui_motion(float gx, float gy, float gz, float dt) { return ui_wants_motion() && !F.down && run.a->motion(gx, gy, gz, dt); }
+bool ui_wants_motion(void) { return rings() || (own_out() && run.a->motion && (!run.a->wants_motion || run.a->wants_motion())); }
+bool ui_motion(float gx, float gy, float gz, float dt) { if (rings()) return alarm_shaken(hypotf(hypotf(gx, gy), gz), dt); return ui_wants_motion() && !F.down && run.a->motion(gx, gy, gz, dt); }
 static bool own_before(float dt, double ms) // memory and movement
 {
     const bool here = st.app >= APPS && st.app == run.app, has = run.a && run.a->scratch && plain(run.app);
@@ -1690,7 +2078,7 @@ static void changed_clock(void)
 static void tap(const hit_t *h)
 {
     switch (h->kind) {
-    case H_APP: if (h->i >= napps()) break; if (h->i >= APPS) own_open(h->i); st.app = h->i; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); break;
+    case H_APP: if (h->i >= napps()) break; if (h->i >= APPS) own_open(h->i); st.app = h->i; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); if (h->i == 2) timers_shown(); break;
     case H_TOGGLE: st.on ^= 1 << h->i; S.tog[h->i].t = st.on >> h->i & 1;
         if (h->i) break;
         net.state = !(st.on & 1) ? NET_OFF : net.ssid[0] ? NET_JOINING : NET_IDLE; // net.c follows in a moment
@@ -1698,11 +2086,29 @@ static void tap(const hit_t *h)
         break;
     case H_PLAY: st.play = !st.play; break;
     case H_RESTART: st.song = 0; break;
-    case H_TIMER:
-        if (time_left() <= 0) { st.timer_on = false; st.timer_left = 300; }
-        else if (st.timer_on) { st.timer_left = time_left(); st.timer_on = false; }
-        else { st.timer_end = st.now + st.timer_left * 1000; st.timer_on = true; }
-        break;
+    case H_TAB: tm.watch = h->i; S.tab.t = h->i; break;
+    case H_WHEEL: {
+        spring_t *s = &S.wheel[h->i];
+        if (fabsf(s->x - s->t) > .3f) s->t = rnd(s->x); // stops it
+        else s->t = rnd(s->t) + (F.y0 < WHEEL_Y - WHEEL_ROW / 2 ? -1 : F.y0 > WHEEL_Y + WHEEL_ROW / 2 ? 1 : 0);
+        wheels_read();
+        break; }
+    case H_PRESET: wheels_to(h->i * 60); break;
+    case H_START: timer_start(); break;
+    case H_NEW: timers_view(TV_SET); break;
+    case H_LIST: timers_view(tm.n > 1 ? TV_LIST : TV_ONE); break;
+    case H_ONE: if (h->i < tm.n) { tm.one = h->i; timers_view(TV_ONE); } break;
+    case H_PAUSE: if (h->i < tm.n) timer_pause(&tm.t[h->i]); break;
+    case H_CANCEL: if (rings()) alarm_stop(); else if (h->i < tm.n) timer_remove(h->i); break;
+    case H_MINUTE: if (h->i < tm.n) timer_minute(&tm.t[h->i]); break;
+    case H_NAME: st.page = P_NAME; break;
+    case H_NAMED: snprintf(tm.name, NAME, "%s", h->i ? NAMES[h->i] : ""); st.page = P_MAIN; break;
+    case H_SPELL: open_keys(KEYS_NAME); break;
+    case H_GO: watch_go(F.t0); break; // from when the finger came down, not when it left
+    case H_LAP: watch_lap(F.t0); break;
+    case H_SILENT: tm.hushed = true; tm.strike = -1; break;
+    case H_AGAIN: { int i = first_done(); if (i >= 0) timer_minute(&tm.t[i]); tm.strike = -1; tm.rang = st.now; tm.chime = st.now + 400; break; }
+    case H_SOON: tm.watch = !tm.n; S.tab.x = S.tab.t = tm.watch; st.app = 2; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); timers_shown(); break;
     case H_LAMP: st.lamps ^= 1 << h->i; S.lamp[h->i].t = st.lamps >> h->i & 1; break;
     case H_REC: st.rec = !st.rec; break;
     case H_WALL: if (st.wall != h->i) start_spread(h->i, F.x, F.y); break;
@@ -1812,7 +2218,8 @@ void ui_move(float x, float y, double t)
         bool v = fabsf(dy) > fabsf(dx);
         F.mode = M_NONE;
         if (F.hit && is_drag(F.hot.kind) && !v) { F.mode = M_DRAG; drag(&F.hot, x); return; } // sideways moves the slider, up or down still swipes
-        if ((st.app == 8 || (st.app == 9 && !st.page)) && v && sc.most > 0 && F.y0 < sc.low) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
+        if (F.hit && F.hot.kind == H_WHEEL && v) { F.mode = M_WHEEL; grab(&S.wheel[F.hot.i]); }
+        else if ((st.app == 8 || (st.app == 9 && !st.page) || (st.app == 2 && sc.page >= 0 && F.y0 > sc.top)) && v && sc.most > 0 && F.y0 < sc.low) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
         else if (st.app >= 0) { if (v ? dy < 0 && F.y0 > 300 : dx > 0 && F.x0 < 56) { F.mode = v ? M_HOME : M_BACK; grab(&S.app); } }
         else if (S.ctl.t > .5f) { if (v && dy < 0) { F.mode = M_CTL; grab(&S.ctl); } }
         else if (S.sheet.t > .5f && v && slide_most() > 0 && (dy < 0 || S.slide.x > .02f)) { F.mode = M_SLIDE; grab(&S.slide); S.lens.t = 0; }
@@ -1828,6 +2235,7 @@ void ui_move(float x, float y, double t)
     case M_CTL: F.s->x = rub(F.s0 + ey / 320); break;
     case M_CARD: v = F.s0 - ex / 352; F.s->x = v < 0 ? v * .3f : v > 3 ? 3 + (v - 3) * .3f : v; break;
     case M_SLIDE: case M_SCROLL: { float most = F.mode == M_SLIDE ? slide_most() : sc.most; v = F.s0 - ey / 100; F.s->x = v < 0 ? v * .3f : v > most ? most + (v - most) * .3f : v; break; }
+    case M_WHEEL: F.s->x = F.s0 - ey / WHEEL_ROW; break;
     case M_HOME: F.s->x = clampf(F.s0 + ey / 380, .12f, 1); break;
     case M_BACK: F.s->x = clampf(F.s0 - ex / 420, .12f, 1); break;
     }
@@ -1855,6 +2263,7 @@ void ui_up(void)
     case M_CTL: s->v = vy / 320; s->t = s->x + s->v * .18f > .5f; break;
     case M_CARD: s->v = -vx / 352; { float o = rnd(F.s0); s->t = clampf(rnd(s->x + s->v * .16f), MAX(0, o - 1), MIN(3, o + 1)); } break;
     case M_SLIDE: case M_SCROLL: s->v = -vy / 100; s->t = clampf(s->x + s->v * .28f, 0, F.mode == M_SLIDE ? slide_most() : sc.most); break;
+    case M_WHEEL: s->v = clampf(-vy / WHEEL_ROW, -60, 60); s->t = rnd(s->x + s->v * .22f); wheels_read(); break;
     case M_HOME: s->v = vy / 380; s->t = s->x + s->v * .2f < .72f ? 0 : 1; break;
     case M_BACK: s->v = -vx / 420; s->t = s->x + s->v * .2f < .78f ? 0 : 1; break;
     }
@@ -1862,11 +2271,30 @@ void ui_up(void)
 void ui_home(void)
 {
     if (F.down) return;
+    if (rings()) { alarm_stop(); return; }
     if (S.app.t > 0 && own_runs() && run.a->back) run.a->back();
     if (S.app.t > 0 && st.page) st.page = P_MAIN;
     if (S.app.t > 0) S.app.t = 0; else S.sheet.t = 0;
     S.ctl.t = 0;
 }
+
+static void let_go(void) // the alarm takes the screen away from the finger
+{
+    if (!F.down) return;
+    if (F.s) F.s->held = false;
+    if (F.hit && F.hot.kind == H_KEY) kb.key = kb.from = kb.part = -1;
+    if (F.mode == M_OWN && own_runs() && run.a->drag) run.a->drag(F.hot.i, 0, 0, true);
+    if (F.mode == M_WHEEL) { F.s->t = rnd(F.s->x); wheels_read(); }
+    F.down = false;
+    S.lens.t = 0;
+    press_none();
+}
+bool ui_ringing(double ms)
+{
+    if (timers_step(ms)) { let_go(); if (ui_talking()) talk_to(ASK_STOP); }
+    return rings() && ms - tm.rang < RING_MS;
+}
+int ui_chime(void) { int c = tm.strike; tm.strike = 0; return c; }
 
 /* ---------- dirty areas ---------- */
 static rect_t dirty[MAX_ITEMS];
@@ -1986,6 +2414,7 @@ const frame_t *ui_frame(float dt, double ms)
 {
     st.now = ms;
     if (dt > .05f) dt = .05f;
+    alarm_sound(ui_ringing(ms), ms);
     S.bubx.t = st.app == 7 ? -env.tilt[0] : S.bubx.t;
     S.buby.t = st.app == 7 ? -env.tilt[1] : S.buby.t;
     moving = step(dt);
@@ -2009,8 +2438,11 @@ const frame_t *ui_frame(float dt, double ms)
     count[cur] = nhits = 0;
     if (ntext > MAX_TEXT * 3 / 4 || text_used > TEXT_BYTES * 3 / 4) { ntext = text_used = 0; text_serial++; }
     G.a = 1; G.x = G.y = G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
-    if (!run.full) home(); // nothing of it shows behind the app
-    app_view();
+    if (S.alarm.x < 1 || S.alarm.t < 1) {
+        if (!run.full) home(); // nothing of it shows behind the app
+        app_view();
+    }
+    view_alarm();
     if (env.note[0]) { rr(NOTEB, 74, 4, 220, 28, 14, 0, .75f); text(NOTE, env.note, SCR_W / 2, 18, F20_5, WHITE, 1, 1); }
     find_changes();
     if (run.canvas.shown && run.a->changed) {
@@ -2102,15 +2534,17 @@ void ui_load(const settings_t *s)
 {
     st.on = s->wifi | s->bt << 1 | s->bell << 2; st.lamps = s->lamps; st.bri = s->brightness / 100.f; st.vol = s->volume / 100.f;
     st.dim = MIN(s->dim, 3); st.off = MIN(s->off, 3); st.off_usb = MIN(s->off_usb, 3); st.raise = s->raise; st.twelve = s->twelve; st.zone = s->zone; st.look = s->look;
+    tm.set[0] = s->timer[0] % 24; tm.set[1] = s->timer[1] % 60; tm.set[2] = s->timer[2] % 60;
     springs_init();
     if (s->wall < 3 && s->wall != st.wall) take_wall(s->wall);
 }
 settings_t ui_settings(void)
 {
-    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), { 0 }, st.dim, st.off, st.off_usb, st.raise, st.twelve, st.zone, st.look };
+    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), { 0 }, st.dim, st.off, st.off_usb, st.raise, st.twelve, st.zone, st.look, { tm.set[0], tm.set[1], tm.set[2] } };
 }
 int ui_dim_after(void) { return DIM[st.dim]; }
 int ui_off_after(bool usb) { return usb ? OFF_USB[st.off_usb] : OFF[st.off]; }
 void ui_keys(int what) { open_keys(what); } // for the PC test
 void ui_open(int app) { if (app >= APPS) own_open(app); st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests
 void ui_page(int page) { ui_open(8); st.page = page; st.which = 8; } // for tests
+void ui_timer(int seconds, const char *name) { tm.set[0] = seconds / 3600; tm.set[1] = seconds / 60 % 60; tm.set[2] = seconds % 60; snprintf(tm.name, NAME, "%s", name); timer_start(); } // for tests

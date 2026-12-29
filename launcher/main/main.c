@@ -119,6 +119,7 @@ static void clock_to_env(void)
 {
     static time_t shown = -1;
     time_t now = time(0);
+    env.sec = now % 60;
     if (now / 60 == shown) return;
     shown = now / 60;
     struct tm t;
@@ -386,6 +387,8 @@ static void sounds(void)
     knock_t k[16];
     int n = ui_knocks(k, 16);
     if (ui_sound_soon()) speaker_wake();
+    int c = ui_chime();
+    if (c) speaker_chime(c > 0);
     for (int i = 0; i < n; i++) speaker_knock(&k[i]);
     if (heard < 0) heard = v;
     if (v != heard && !ui_touched()) { heard = v; speaker_knock(&(knock_t){ .speed = 14, .pitch = 1 }); } // lets the new volume be heard
@@ -470,6 +473,17 @@ void app_main(void)
         assistant();
         if (ui_talking()) touched = start; // nobody has to touch the screen while they talk
         if (net.update.state == UP_READY) { if (!ready_at) ready_at = start; else if (start - ready_at > 2000000) restart(); } // the new launcher is in
+        if (ui_ringing(start / 1e3)) { // a timer ran out: the screen comes on and stays on
+            touched = start;
+            glance = false;
+            if (off) {
+                panel_power(true);
+                off = dark = false;
+                level = -1;
+                last = start;
+                ui_redraw();
+            }
+        }
         if (off && raised && ui_settings().raise) { // picked up: on for a few seconds, or as usual once it is touched
             panel_power(true);
             off = dark = false; glance = true;
