@@ -1,1 +1,3 @@
-Versions start over at 1.0.0
+New: Assistant. Tap, ask, hear answers
+It needs a voice server at home
+Its address goes in Settings

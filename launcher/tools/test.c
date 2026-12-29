@@ -1,8 +1,8 @@
 // PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
 // that redrawing only what changed gives the same picture as redrawing everything.
-// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/package.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
+// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/package.c main/json.c main/talk_read.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
-// and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 9.
+// and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 10.
 #include "ui.h"
 #include <dlfcn.h>
 #include <math.h>
@@ -93,6 +93,25 @@ static void ppm(const char *path)
 static int left;
 static bool few(void) { return left-- > 0; }
 void ui_open(int);
+static const char SAY[] = "Right now the moon is about 384 thousand kilometres away. It moves on an oval path, so the distance changes from day to day. At its closest it comes within 357 thousand kilometres, and at its farthest it is about 407 thousand away. "
+    "That is why some full moons look a little larger. Do you want to know when the next one is? Donaudampfschifffahrtsgesellschaftskapitaensmuetze is a word without a place to break.";
+static int reading(void) // the messages of the voice server
+{
+    static const struct { const char *json; int what; const char *text; } M[] = {
+        { "{\"type\":\"hello\",\"version\":1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\",\"sample_rate\":24000},\"session_id\":\"ab-12\"}", HEARD_HELLO, "ab-12" },
+        { "{\"type\": \"stt\", \"text\": \"What\\u2019s up?\", \"session_id\": \"x\"}", HEARD_QUESTION, "What's up?" },
+        { "{\"type\":\"tts\",\"state\":\"start\"}", HEARD_START, "" }, { "{\"type\":\"tts\",\"state\":\"stop\"}", HEARD_STOP, "" },
+        { "{\"type\":\"tts\",\"state\":\"sentence_start\",\"text\":\"\\ud83d\\ude0a It is 21\\u00b0C \\u2014 \\u201cwarm\\u201d \\u2600\\ufe0f\"}", HEARD_SENTENCE, "It is 21\1C - \"warm\"" },
+        { "{\"type\":\"llm\",\"emotion\":\"happy\",\"text\":\"x\"}", HEARD_NOTHING, "" }, { "", HEARD_NOTHING, "" }, { "{\"type\":", HEARD_NOTHING, "" }, { "[1,2", HEARD_NOTHING, "" },
+    };
+    char t[60], u[100], k[40];
+    int bad = 0;
+    for (int i = 0; i < (int)(sizeof M / sizeof *M); i++) if (talk_message(M[i].json, t, sizeof t) != M[i].what || strcmp(t, M[i].text)) { printf("message %d: \"%s\"\n", i, t); bad++; }
+    if (!talk_place("{\"server_time\":{\"timestamp\":1},\"firmware\":{\"url\":\"\"},\"websocket\":{\"url\":\"ws://192.168.1.20:8000/xiaozhi/v1/\",\"token\":\"\"}}", u, 100, k, 40) || strcmp(u, "ws://192.168.1.20:8000/xiaozhi/v1/") || k[0]) bad++, puts("place");
+    if (talk_place("{\"websocket\":{\"url\":\"http://x/\"}}", u, 100, k, 40) || talk_place("{}", u, 100, k, 40) || talk_place("<html>", u, 100, k, 40)) bad++, puts("no place");
+    printf("messages: %d wrong\n", bad);
+    return bad;
+}
 static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the picture must never go stale
 {
     int bad = 0, shot = 0;
@@ -103,10 +122,11 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (kind < 5) tx = x, ty = y;
         if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
         if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
-        if (rand() % 12 == 0) { extern void ui_keys(bool); ui_open(8); ui_keys(rand() % 2); }
+        if (rand() % 12 == 0) { extern void ui_keys(int); ui_open(8); ui_keys(rand() % 3); }
         if (rand() % 6 == 0) { extern void ui_page(int); ui_page(7 + rand() % 9); }
         if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 8 + rand() % 3, .name = "1.1.0", .note = { "One", "Two" } }, .why = "Why" };
-        if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 9 }[rand() % 4]; if (a < 9 || card.n) ui_open(a); }
+        if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 10, 10 }[rand() % 5]; if (a < 10 || card.n) ui_open(a); }
+        if (rand() % 5 == 0) { talk.state = rand() % 6; talk.level = rand() % 100 / 100.f; talk.why = "The server hung up."; const char *a = SAY + rand() % 200; strcpy(talk.heard, rand() % 3 ? "How far away is the moon right now?" : ""); strcpy(talk.said, rand() % 3 ? a : ""); talk.now = talk.said[0] ? rand() % strlen(a) : 0; strcpy(ui_server, rand() % 5 ? "192.168.1.20" : ""); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
         for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; deliver(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
@@ -147,6 +167,8 @@ int main(int c, char **v)
     if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
     card_in();
+    if (reading()) return 1;
+    strcpy(ui_server, "192.168.1.20");
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
     f = fopen(v[2], "r");
     char line[80], cmd; float a[3], x = 0, y = 0; int bad = 0; char path0[300];
@@ -167,6 +189,8 @@ int main(int c, char **v)
         if (cmd == 'V') { net.update = (update_t){ .state = (int)a[0], .percent = (int)a[1], .release = { .version = (int)a[2] + 1, .name = "1.1.0", .note = { "Settings scroll, with more to choose", "New launchers install over Wi-Fi" } }, .why = "The download broke off." }; }
         if (cmd == 'C') { place.name[0] = 0; net.has_weather = false; }
         if (cmd == 'W') { net.has_weather = true; net.weather.code = (int)a[0]; net.weather.day = a[1] > 0; net.weather.temp = a[2]; }
+        if (cmd == 'Q') { talk.state = (int)a[0]; talk.level = a[1]; talk.why = "The server didn\2t answer."; strcpy(talk.heard, a[2] > 0 ? "How far away is the moon right now?" : ""); talk.said[0] = 0; talk.now = 0; if (a[2] > 1) { snprintf(talk.said, sizeof talk.said, "%s", SAY); talk.now = a[2]; } }
+        if (cmd == 'A') { char w[TALK_SERVER] = ""; sscanf(line, "A %47s", w); strcpy(ui_server, w); }
         if (cmd == 'P') { char n[80]; sscanf(line, "P %79s", n); snprintf(path0, sizeof path0, "%s/%s.ppm", v[3], n); ppm(path0); }
         if (cmd != 'S') continue;
         char name[40], path[300];

@@ -33,6 +33,9 @@ town_t place;
 bool ui_fahrenheit;
 void (*ui_set_clock)(void);
 void (*ui_net)(int cmd, const char *a, const char *b);
+talk_t talk;
+char ui_server[TALK_SERVER];
+void (*ui_talk)(int what);
 static void ask(int cmd, const char *a, const char *b) { if (ui_net) ui_net(cmd, a, b); }
 
 /* ---------- assets ---------- */
@@ -143,7 +146,7 @@ static struct {
     int n, shift, symbols, key; // key: the one under the finger, -1 for none
     int part;                   // of the page that is touched, -1 for none
     int from;                   // symbols page to go back to after a slide from 123, -1 otherwise
-    bool town, repeated, moved, fresh;
+    bool town, server, repeated, moved, fresh; // neither town nor server: a password
     double since;
 } kb = { .key = -1, .part = -1 };
 static bool redraw_all;
@@ -179,7 +182,7 @@ static bool step(float dt)
 /* ---------- display list ---------- */
 enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + MAX_APPS, CTL = IL0 + MAX_APPS, BR, VO = BR + 3, SB = VO + 3,
        TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, STEPS, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
-enum { MAX_IDS = 288 };
+enum { MAX_IDS = 304 };
 _Static_assert((int)V0_END <= (int)MAX_IDS, "ids");
 #define MAX_ITEMS 200
 typedef struct { op_t op; uint16_t id; } item_t;
@@ -288,7 +291,7 @@ static void digit(int id, int d, float x, float y)
 /* ---------- things to touch ---------- */
 enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_TIMER, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
        H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG,
-       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM };
+       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM, H_TALK, H_SERVER };
 typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t hits_[48];
 static int nhits;
@@ -350,11 +353,12 @@ static void enlist(const char *id, bool first)
     memset(&order.app[n], 0, sizeof order.app[n]);
     snprintf(order.app[n].id, sizeof order.app[n].id, "%s", id);
 }
-static void place_apps(void) // weather, timer, music and the rest, as long as nobody changes that. The first app that ever comes from a card goes in front, others to the end
+static void place_apps(void) // assistant, weather, timer, music and the rest, as long as nobody changes that. The first app that ever comes from a card goes in front, others to the end
 {
-    static const uint8_t ORDER[APPS] = { 1, 2, 0, 3, 4, 5, 6, 7, 8 };
+    static const uint8_t ORDER[APPS] = { 9, 1, 2, 0, 3, 4, 5, 6, 7, 8 };
     bool any = false;
     for (int k = 0; k < MAX_KNOWN; k++) order.app[k].id[sizeof order.app[k].id - 1] = 0;
+    if (order.app[0].id[0] && known(app_id(9)) < 0) enlist(app_id(9), true); // an order from before there was an assistant
     for (int i = 0; i < APPS; i++) if (known(app_id(ORDER[i])) < 0) enlist(app_id(ORDER[i]), false);
     for (int k = 0; k < MAX_KNOWN; k++) any |= order.app[k].id[0] && order.app[k].id[0] != '#';
     for (int i = 0; i < shelf.n; i++) if (known(app_id(APPS + i)) < 0) { enlist(app_id(APPS + i), !any); any = true; }
@@ -750,10 +754,13 @@ static int keys(kkey_t *k)
         k[n++] = (kkey_t){ 24 + i * 320.f / (len - 1), 190 + r * 94 + (i & 1 ? 16 : -16), set[r][i], r, i };
     return n;
 }
-static void open_keys(bool town)
+enum { KEYS_PASSWORD, KEYS_TOWN, KEYS_SERVER };
+static void open_keys(int what)
 {
+    const bool town = what == KEYS_TOWN;
     memset(&kb, 0, sizeof kb);
     kb.town = town; kb.key = kb.from = kb.part = -1; kb.shift = town ? SH_ONCE : SH_OFF;
+    if (what == KEYS_SERVER) { kb.server = true; kb.symbols = 1; strcpy(kb.text, ui_server); kb.n = strlen(kb.text); }
     kb.fresh = true;
     st.page = P_KEYS;
 }
@@ -769,19 +776,27 @@ static int key_at(float x, float y)
     }
     return best;
 }
+static bool keys_ready(void) { return kb.server ? kb.n > 3 || (!kb.n && ui_server[0]) : kb.n > (kb.town ? 1 : 7); }
+static void take_server(const char *s) // only the name or number and the port matter
+{
+    if (!strncmp(s, "http://", 7)) s += 7;
+    snprintf(ui_server, sizeof ui_server, "%.*s", (int)strcspn(s, "/?#"), s);
+    talk.state = TALK_IDLE;
+}
 static void press_key(int c)
 {
-    int most = kb.town ? 40 : 63;
+    int most = kb.town ? 40 : kb.server ? TALK_SERVER - 1 : 63;
     switch (c) {
     case K_SHIFT: if (kb.symbols) kb.symbols = 3 - kb.symbols; else kb.shift = (kb.shift + 1) % 3; break;
     case K_SET: kb.symbols = !kb.symbols; break;
     case K_DEL: if (kb.n) kb.text[--kb.n] = 0; break;
     case K_GO:
-        if (kb.town) { if (kb.n < 2) return; net.find = FIND_BUSY; net.ntowns = 0; st.page = P_TOWNS; ask(CMD_FIND, kb.text, 0); }
+        if (kb.server) { if (keys_ready()) { take_server(kb.text); st.page = P_MAIN; } }
+        else if (kb.town) { if (kb.n < 2) return; net.find = FIND_BUSY; net.ntowns = 0; st.page = P_TOWNS; ask(CMD_FIND, kb.text, 0); }
         else { if (kb.n < 8) return; net.state = NET_JOINING; strcpy(net.ssid, st.joining); st.page = P_NETWORK; ask(CMD_JOIN, st.joining, kb.text); }
         break;
     default:
-        if (kb.n >= most) return;
+        if (kb.n >= most || (kb.server && c == ' ')) return;
         kb.text[kb.n++] = c; kb.text[kb.n] = 0;
         if (kb.shift == SH_ONCE) kb.shift = SH_OFF;
         if (kb.town && c == ' ' && kb.shift == SH_OFF) kb.shift = SH_ONCE;
@@ -863,7 +878,7 @@ static void view_keys(void)
     kkey_t k[KEYS];
     int n = keys(k);
     char s[72];
-    bool ready = kb.town ? kb.n > 1 : kb.n > 7;
+    bool ready = keys_ready();
     char next[2] = { kb.key >= 0 && kb.key < n && k[kb.key].c > ' ' ? k[kb.key].c : 0 }; // what lifting the finger would add
     rr(V0, 14, 78, 194, 46, 23, 0, .35f);
     const char *t = kb.text; // the end stays in view
@@ -873,17 +888,18 @@ static void view_keys(void)
     snprintf(part, sizeof part, "%.43s", t);
     float end = 32;
     if (kb.n) { int a = text_asset(part, F23_5); text(V0 + 1, part, 30, 101, F23_5, WHITE, 1, 0); if (a >= 0) end = 30 + A[a].w - 2; }
-    else if (!next[0]) text(V0 + 1, kb.town ? "Town or city" : "Password", 36, 101, F23_5, WHITE, .45f, 0);
+    else if (!next[0]) text(V0 + 1, kb.server ? "Address" : kb.town ? "Town or city" : "Password", 36, 101, F23_5, WHITE, .45f, 0);
     if (next[0]) { int a = text_asset(next, F23_5); text(V0 + 4, next, end - 2, 101, F23_5, WHITE, .5f, 0); if (a >= 0) end += A[a].w - 4; }
     rr(V0 + 2, end + 1, 90, 2, 23, 1, RGB(120, 200, 255), 1);
-    if (kb.town) snprintf(s, sizeof s, "Add a state like this: Austin, TX");
+    if (kb.server) snprintf(s, sizeof s, "Like 192.168.1.20");
+    else if (kb.town) snprintf(s, sizeof s, "Add a state like this: Austin, TX");
     else if (ready) { plain_text(s, st.joining, 34); }
     else snprintf(s, sizeof s, "At least 8 characters");
     text(V0 + 3, s, SCR_W / 2, 140, F20_5, WHITE, kb.key >= 0 ? .25f : .7f, 1);
     rr(V0 + 5, 212, 78, 56, 46, 16, WHITE, kb.part == KB_DEL ? .45f : .16f);
     text(V0 + 6, "Del", 240, 101, F20_6, WHITE, kb.n ? 1 : .45f, 1);
     rr(V0 + 7, 272, 78, 82, 46, 16, WHITE, ready ? .92f : .1f);
-    text(V0 + 8, kb.town ? "Search" : "Join", 313, 101, F20_6, ready ? INK : WHITE, ready ? 1 : .45f, 1);
+    text(V0 + 8, kb.server ? "Save" : kb.town ? "Search" : "Join", 313, 101, F20_6, ready ? INK : WHITE, ready ? 1 : .45f, 1);
     for (int i = 0; i < n; i++) if (i != kb.key) draw_key(V0 + 20 + k[i].row * 10 + k[i].col, &k[i]);
     if (kb.key >= 0 && kb.key < n) { // on top, on a soft shadow
         const kkey_t *b = &k[kb.key];
@@ -966,14 +982,14 @@ static void view_towns(void)
     text(V0 + 3, "Weather data by Open-Meteo.com", SCR_W / 2, 412, F20_5, WHITE, .6f, 1);
 }
 /* ---------- settings: pages that scroll ---------- */
-static struct { float at[PAGES], most; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px
+static struct { float at[PAGES + 1], most, low; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px. low: where a finger no longer scrolls. The assistant's text is the last page
 void (*ui_system)(int what);
 void (*ui_clear)(const char *id);
 static const int DIM[4] = { 15, 30, 60, 0 }, OFF[4] = { 60, 120, 300, 600 }, OFF_USB[4] = { 120, 600, 3600, 0 };
 static const uint32_t MINT = RGB(120, 240, 200), PEACH = RGB(255, 170, 120);
 static void turn_page(void) // going back finds the page where it was left
 {
-    int page = st.app == 8 ? st.page : -1;
+    int page = st.app == 8 ? st.page : st.app == 9 && !st.page ? PAGES : -1;
     if (page == sc.page) return;
     if (sc.page >= 0) sc.at[sc.page] = S.scroll.x;
     S.scroll.x = S.scroll.t = page >= 0 && sc.back ? sc.at[page] : 0;
@@ -985,15 +1001,16 @@ static void scroll_begin(void)
     G.cy0 = MAX(G.cy0, 70 + G.y);
     G.y = rnd(G.y - S.scroll.x * 100);
 }
-static void scroll_end(float bottom) // of the last thing on the page, as if it were not scrolled
+static void scroll_end_at(float bottom, float end) // of the last thing on the page, as if it were not scrolled; and of what can be seen
 {
-    sc.most = MAX(0, bottom - 416) / 100;
+    sc.most = MAX(0, bottom - end) / 100; sc.low = end - 12;
     if (!S.scroll.held) S.scroll.t = clampf(S.scroll.t, 0, sc.most);
     if (sc.most <= 0) return;
-    float all = bottom - 70, see = 346, h = MAX(24, see * see / all), y = 78 + (330 - h) * clampf(S.scroll.x / sc.most, 0, 1);
+    float all = bottom - 70, see = end - 70, h = MAX(24, see * see / all), y = 78 + (see - 16 - h) * clampf(S.scroll.x / sc.most, 0, 1);
     G.y += rnd(S.scroll.x * 100);
     rr(V0 + 139, 357, y, 3, h, 1.5f, WHITE, .3f);
 }
+static void scroll_end(float bottom) { scroll_end_at(bottom, 416); }
 static bool seen(float y, float h) { return y + G.y < SCR_H && y + h + G.y > 60; }
 static void row(int id, float y, const char *label, const char *value, int kind, int i) // takes four ids. kind H_NONE: only tells something
 {
@@ -1058,6 +1075,8 @@ static void view_settings(void)
     if (shelf.state == CARD_READY && shelf.size_mb >= 1000) snprintf(s, sizeof s, "%d GB", (shelf.size_mb + 500) / 1000); else snprintf(s, sizeof s, "%s", shelf.state == CARD_READY ? "In" : shelf.state == CARD_NONE ? "None" : "Can\2t be read");
     row(V0 + 54, y, "Memory card", s, H_CARD, 0); y += 58;
     if (!update_waits()) { row(V0 + 34, y, "Updates", net.update.state == UP_READY ? "Restarting" : 0, H_PAGE, P_UPDATE); y += 58; }
+    snprintf(s, sizeof s, "%.20s", ui_server[0] ? ui_server : "No server yet");
+    row(V0 + 62, y, "Assistant", s, H_SERVER, 0); y += 58;
     row(V0 + 58, y, "About", 0, H_PAGE, P_ABOUT); y += 58;
     scroll_end(y);
 }
@@ -1244,6 +1263,99 @@ static void view_card(void) // the memory card and what is on it
     pill(V0 + 70, "Look again", 94, y + 8, 180, 46, false, H_LOOK, 0);
     scroll_end(y + 62);
 }
+/* ---------- the assistant ---------- */
+typedef struct { short from, n; } line_t;
+static int wrap(const char *s, int fi, int width, line_t *l, int most) // into lines, at spaces if possible
+{
+    int n = 0;
+    for (int i = 0; s[i] && n < most;) {
+        int w = 0, j = i, space = -1;
+        for (; s[j] && j - i < 43; j++) {
+            if (s[j] == ' ') space = j;
+            w += glyph(&font[fi], s[j])->adv;
+            if (w > width * 256) break;
+        }
+        if (s[j] && space > i) j = space;
+        if (j == i) j++;
+        l[n++] = (line_t){ i, j - i };
+        for (i = j; s[i] == ' '; i++) {}
+    }
+    return n;
+}
+static void talk_to(int what) // talk.c follows in a moment
+{
+    if (what == ASK_START) { talk.state = TALK_JOINING; talk.heard[0] = talk.said[0] = 0; talk.now = 0; }
+    if (what == ASK_SEND) talk.state = TALK_THINKING;
+    if (what == ASK_STOP) talk.state = TALK_IDLE;
+    talk.level = 0;
+    if (ui_talk) ui_talk(what);
+}
+bool ui_talking(void) { return talk.state >= TALK_JOINING && talk.state <= TALK_SPEAKING; }
+static void talk_step(void) // closing the app ends the conversation
+{
+    static bool was;
+    bool here = st.app == 9 && S.app.t == 1 && !st.page;
+    if (was && !here) { if (ui_talking()) talk.state = TALK_IDLE; if (ui_talk) ui_talk(ASK_LEAVE); }
+    was = here;
+}
+enum { TALK_LINES = 60, TALK_END = 312 };
+static void talk_text(void)
+{
+    static line_t q[10], a[TALK_LINES - 10];
+    static int spoken = -1;
+    char s[44];
+    int nq = wrap(talk.heard, F21_5, 296, q, LEN(q)), na = wrap(talk.said, F23_5, 300, a, LEN(a));
+    float y = 92, at = 0;
+    G.cy1 = MIN(G.cy1, TALK_END + G.y);
+    scroll_begin();
+    for (int i = 0; i < nq; i++, y += 27) if (seen(y - 14, 28)) { snprintf(s, sizeof s, "%.*s", q[i].n, talk.heard + q[i].from); text(V0 + 40 + i, s, 28, y, F21_5, WHITE, .62f, 0); }
+    y += nq ? 12 : 0;
+    for (int i = 0; i < na; i++, y += 30) {
+        if (a[i].from <= talk.now) at = y;
+        if (seen(y - 15, 30)) { snprintf(s, sizeof s, "%.*s", a[i].n, talk.said + a[i].from); text(V0 + 50 + i, s, 28, y, F23_5, WHITE, 1, 0); }
+    }
+    scroll_end_at(y - 6, TALK_END);
+    if (!S.scroll.held && spoken != talk.now) { spoken = talk.now; S.scroll.t = clampf((at - 122) / 100, 0, sc.most); } // to the sentence that is being spoken
+}
+static void view_talk(void)
+{
+    static float loud;
+    const int state = talk.state;
+    if (!ui_server[0] || (net.state != NET_ON && net.state != NET_JOINING && !ui_talking())) {
+        bool lost = net.state != NET_ON && net.state != NET_JOINING;
+        app_icon(V0, 9, SCR_W / 2, 142, 74, 1);
+        text(V0 + 1, lost ? "This needs a Wi-Fi network." : "Where is your voice server?", SCR_W / 2, 214, F24_6, WHITE, 1, 1);
+        text(V0 + 2, lost ? "Your voice server is reached with it." : "It listens, thinks and speaks.", SCR_W / 2, 248, F21_5, WHITE, .8f, 1);
+        if (lost) pill(V0 + 3, "Set up Wi-Fi", 94, 290, 180, 50, true, H_WIFI, 0);
+        else pill(V0 + 3, "Set its address", 84, 290, 200, 50, true, H_SERVER, 0);
+        return;
+    }
+    const double tick = floor(env.wall_s * 30) / 30; // half the frames are enough for this
+    loud += (sqrtf(clampf(talk.level, 0, 1)) - loud) * .3f;
+    if (state != TALK_LISTENING) loud = 0;
+    hit(0, 70, SCR_W, 350, H_TALK, 0);
+    if (talk.heard[0] || talk.said[0]) { float x = G.cy1; talk_text(); G.cy0 = 0; G.cy1 = x; }
+    else if (state == TALK_LISTENING || state == TALK_JOINING) for (int i = 0; i < 11; i++) {
+        float wave = fabsf(sinf((float)fmod(tick * 4.3 + i * .9, 6.283185307179586)) * .6f + sinf((float)fmod(tick * 7.1 + i * 1.7, 6.283185307179586)) * .4f);
+        float h = 12 + clampf(loud * 1.9f, 0, 1) * (1 - fabsf(i - 5.f) / 8) * (40 + 110 * wave);
+        rr(V0 + 4 + i, 184 - 5 + (i - 5) * 24, 190 - h / 2, 10, h, 5, i % 3 == 1 ? RGB(150, 170, 255) : WHITE, state == TALK_LISTENING ? .95f : .35f);
+    }
+    else if (state != TALK_THINKING) {
+        text(V0 + 1, "Ask me anything", SCR_W / 2, 160, F30_7, WHITE, 1, 1);
+        text(V0 + 2, "Tap, then just speak. Answers", SCR_W / 2, 206, F21_5, WHITE, .8f, 1);
+        text(V0 + 3, "come from your own voice server.", SCR_W / 2, 234, F21_5, WHITE, .8f, 1);
+    }
+    if (state == TALK_THINKING) { // above the button, or in the middle
+        float y = talk.heard[0] ? 296 : 190;
+        for (int i = 0; i < 3; i++) rr(V0 + 16 + i, 184 - 7 + (i - 1) * 28, y - 7, 14, 14, 7, WHITE, .3f + .6f * (.5f + .5f * sinf((float)fmod(tick * 5 - i * .9, 6.283185307179586))));
+    }
+    static const char *const WORDS[] = { "Tap to ask", "Connecting", "Listening. Tap when you are done.", "Thinking", "Tap to stop" };
+    text(V0 + 19, state == TALK_FAILED ? talk.why ? talk.why : "That didn\2t work." : state == TALK_IDLE && talk.said[0] ? "Tap to ask something else" : WORDS[state], SCR_W / 2, 330, F20_6, state == TALK_FAILED ? PEACH : WHITE, .85f, 1);
+    if (state == TALK_LISTENING) { float r = 34 + 12 * clampf(loud * 1.9f, 0, 1); rr(V0 + 20, 184 - r, 382 - r, 2 * r, 2 * r, r, RGB(255, 120, 100), .35f); }
+    const bool rest = state == TALK_IDLE || state == TALK_FAILED;
+    rr(V0 + 21, 150, 348, 68, 68, 34, state == TALK_LISTENING ? RGB(232, 66, 50) : WHITE, rest ? .95f : state == TALK_LISTENING ? 1 : .2f);
+    if (rest) image(V0 + 22, IMG_MIC, 184, 382, 1); else rr(V0 + 22, 172, 370, 24, 24, 6, WHITE, 1);
+}
 static void page_view(void)
 {
     switch (st.page) {
@@ -1268,7 +1380,7 @@ static const char *page_name(void)
 {
     static const char *const N[] = { "Screen", "Sound", "Date and time", "Time zone", "Apps", "App", "Updates", "About", "Reset" };
     if (st.page >= P_SCREEN) return N[st.page - P_SCREEN];
-    return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : "Password";
+    return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : kb.server ? "Server" : "Password";
 }
 static void open_wifi(void)
 {
@@ -1278,8 +1390,8 @@ static void open_wifi(void)
 static void go_back(void)
 {
     switch (st.page) {
-    case P_KEYS: st.page = kb.town ? st.app == 1 ? P_MAIN : P_NETWORK : P_WIFI; break;
-    case P_TOWNS: open_keys(true); break;
+    case P_KEYS: st.page = kb.server ? P_MAIN : kb.town ? st.app == 1 ? P_MAIN : P_NETWORK : P_WIFI; break;
+    case P_TOWNS: open_keys(KEYS_TOWN); break;
     case P_NETWORK: open_wifi(); break;
     case P_CLOCK: case P_ZONE: st.page = P_TIME; break;
     case P_APP: st.page = P_APPS; break;
@@ -1503,7 +1615,7 @@ static bool own_idle(int app, bool (*more)(void)) // true if the app used the ti
 
 static void app_view(void)
 {
-    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings };
+    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings, view_talk };
     if (st.app < 0) return;
     float p = S.app.x;
     char s[12];
@@ -1603,12 +1715,12 @@ static void tap(const hit_t *h)
     case H_JOIN: {
         bool open = false;
         for (int i = 0; i < net.naps; i++) if (!strcmp(net.ap[i].ssid, st.joining)) { open = net.ap[i].open; break; }
-        if (!open && !(same_net(st.joining) && net.state != NET_BAD_PASSWORD)) { open_keys(false); break; }
+        if (!open && !(same_net(st.joining) && net.state != NET_BAD_PASSWORD)) { open_keys(KEYS_PASSWORD); break; }
         net.state = NET_JOINING; strcpy(net.ssid, st.joining); st.page = P_NETWORK;
         ask(CMD_JOIN, st.joining, open ? "" : 0); // 0: the password it already has
         break; }
     case H_FORGET: net.state = NET_IDLE; net.ssid[0] = 0; ask(CMD_FORGET, 0, 0); open_wifi(); break;
-    case H_PLACE: open_keys(true); break;
+    case H_PLACE: open_keys(KEYS_TOWN); break;
     case H_TOWN:
         if (h->i >= net.ntowns) break;
         if (!place.name[0]) ui_fahrenheit = net.town[h->i].fahrenheit; // later the choice stays as it is
@@ -1642,6 +1754,8 @@ static void tap(const hit_t *h)
     case H_UPDATE: net.update.state = UP_LOADING; net.update.percent = 0; ask(CMD_UPDATE, 0, 0); break;
     case H_STOP: ask(CMD_STOP, 0, 0); break;
     case H_DAILY: st.look = !st.look; break;
+    case H_SERVER: open_keys(KEYS_SERVER); break;
+    case H_TALK: talk_to(talk.state == TALK_LISTENING ? ASK_SEND : ui_talking() ? ASK_STOP : ASK_START); break;
     case H_SYSTEM: if (ui_system) ui_system(h->i); break;
     case H_LOOK: if (ui_card_look) ui_card_look(); break;
     case H_OWN: case H_OWN_DRAG: if (own_runs() && run.a->tap) run.a->tap(h->i); break;
@@ -1692,7 +1806,7 @@ void ui_move(float x, float y, double t)
         bool v = fabsf(dy) > fabsf(dx);
         F.mode = M_NONE;
         if (F.hit && is_drag(F.hot.kind) && !v) { F.mode = M_DRAG; drag(&F.hot, x); return; } // sideways moves the slider, up or down still swipes
-        if (st.app == 8 && v && sc.most > 0 && F.y0 < 404) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
+        if ((st.app == 8 || (st.app == 9 && !st.page)) && v && sc.most > 0 && F.y0 < sc.low) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
         else if (st.app >= 0) { if (v ? dy < 0 && F.y0 > 300 : dx > 0 && F.x0 < 56) { F.mode = v ? M_HOME : M_BACK; grab(&S.app); } }
         else if (S.ctl.t > .5f) { if (v && dy < 0) { F.mode = M_CTL; grab(&S.ctl); } }
         else if (S.sheet.t > .5f && v && slide_most() > 0 && (dy < 0 || S.slide.x > .02f)) { F.mode = M_SLIDE; grab(&S.slide); S.lens.t = 0; }
@@ -1882,6 +1996,7 @@ const frame_t *ui_frame(float dt, double ms)
     if (st.play) { st.song_dt += dt; if (st.song_dt >= 1) { st.song = fmodf(st.song + floorf(st.song_dt), 212); st.song_dt = fmodf(st.song_dt, 1); } }
 
     turn_page();
+    talk_step();
     if (S.sheet.t < .5f) S.slide.t = 0; else if (!S.slide.held) S.slide.t = MIN(S.slide.t, slide_most());
 
     cur = !cur;
@@ -1990,6 +2105,6 @@ settings_t ui_settings(void)
 }
 int ui_dim_after(void) { return DIM[st.dim]; }
 int ui_off_after(bool usb) { return usb ? OFF_USB[st.off_usb] : OFF[st.off]; }
-void ui_keys(bool town) { open_keys(town); } // for the PC test
+void ui_keys(int what) { open_keys(what); } // for the PC test
 void ui_open(int app) { if (app >= APPS) own_open(app); st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests
 void ui_page(int page) { ui_open(8); st.page = page; st.which = 8; } // for tests

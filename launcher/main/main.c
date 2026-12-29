@@ -216,6 +216,7 @@ static void tilt_to_env(void)
     for (int i = 0; i < 2; i++) env.light[i] = held[i] += (l[i] - held[i]) * .35f;
 }
 
+static void *psram(size_t n) { return heap_caps_aligned_alloc(64, n, MALLOC_CAP_SPIRAM); }
 /* ---------- settings kept over a restart ---------- */
 static nvs_handle_t store;
 static settings_t saved;
@@ -232,6 +233,26 @@ static void settings_load(void)
     n = sizeof(order_t);
     if (nvs_get_blob(store, "order", ui_order(), &n) != ESP_OK) memset(ui_order(), 0, sizeof(order_t));
     kept_order = *ui_order();
+}
+static char kept_server[TALK_SERVER];
+static void assistant_start(void)
+{
+    size_t n = sizeof ui_server;
+    if (!store || nvs_get_str(store, "server", ui_server, &n) != ESP_OK) ui_server[0] = 0;
+    strcpy(kept_server, ui_server);
+    talk_start(psram);
+    talk_server(ui_server);
+    ui_talk = talk_ask;
+}
+static void assistant(void) // passes news both ways
+{
+    talk_read(&talk);
+    if (!strcmp(ui_server, kept_server) || ui_busy()) return;
+    strcpy(kept_server, ui_server);
+    talk_server(ui_server);
+    if (!store) return;
+    if (ui_server[0]) nvs_set_str(store, "server", ui_server); else nvs_erase_key(store, "server");
+    nvs_commit(store);
 }
 static int utc_offset = UTC_OFFSET * 3600;
 static void online_start(void) // the network, the town and the time zone from last time
@@ -370,7 +391,6 @@ static void sounds(void)
     if (v != heard && !ui_touched()) { heard = v; speaker_knock(&(knock_t){ .speed = 14, .pitch = 1 }); } // lets the new volume be heard
 }
 
-static void *psram(size_t n) { return heap_caps_aligned_alloc(64, n, MALLOC_CAP_SPIRAM); }
 static int64_t bake_until;
 static bool more(void) { return esp_timer_get_time() < bake_until; }
 static void stop(const char *why) { for (;;) { ESP_LOGE(TAG, "%s", why); vTaskDelay(pdMS_TO_TICKS(3000)); } }
@@ -399,6 +419,7 @@ void app_main(void)
     settings_load();
     speaker_init(psram);
     online_start();
+    assistant_start();
     ui_load_app = card_load;
     ui_app_alloc = card_alloc;
     ui_card_look = card_look;
@@ -446,6 +467,8 @@ void app_main(void)
         }
         online(off);
         apps();
+        assistant();
+        if (ui_talking()) touched = start; // nobody has to touch the screen while they talk
         if (net.update.state == UP_READY) { if (!ready_at) ready_at = start; else if (start - ready_at > 2000000) restart(); } // the new launcher is in
         if (off && raised && ui_settings().raise) { // picked up: on for a few seconds, or as usual once it is touched
             panel_power(true);

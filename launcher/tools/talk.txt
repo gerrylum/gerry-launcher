@@ -1,0 +1,63 @@
+# The assistant. Q: state, level, 0: nothing heard yet, 1: a question, more: an answer that is being spoken from there on. A: server address. Q1 and Q4 follow a tap, as talk.c would answer.
+F 80
+A
+T 9
+F 90
+P talk_new
+D 184 312
+U
+F 60
+P talk_address
+D 24 182
+U
+D 95 214
+U
+D 60 182
+U
+D 60 370
+U
+F 40
+P talk_typing
+A 192.168.1.20
+N 1 0 0
+D 302 44
+U
+F 60
+P talk_offline
+N 3 7 0
+F 30
+P talk_ready
+D 184 382
+U
+F 5
+P talk_joining
+Q 2 0.12 0
+F 40
+P talk_listening
+D 184 382
+U
+F 10
+Q 3 0 1
+F 30
+P talk_thinking
+Q 4 0 2
+F 60
+P talk_speaking
+Q 4 0 230
+F 90
+P talk_later
+D 100 280
+M 100 200 200
+U
+F 60
+P talk_scrolled
+Q 5 0 0
+F 40
+P talk_failed
+T 8
+F 60
+D 184 360
+M 184 100 300
+U
+F 90
+P talk_settings
