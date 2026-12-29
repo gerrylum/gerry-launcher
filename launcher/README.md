@@ -1,12 +1,12 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-Version 1.1.1 makes the Assistant understand quiet voices. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Versions 1.1.1 and 1.1.2 make the Assistant understand quiet voices and questions with pauses. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
 From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 only finds 1.0.0, which it shows as "Version 9"; the next one comes after that. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
 
-- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.1-start.bin 0x10000 glass-launcher-1.1.1-update.bin`. Both files are needed.
-- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.1.bin`. This resets the saved settings, the Wi-Fi password included.
+- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.2-start.bin 0x10000 glass-launcher-1.1.2-update.bin`. Both files are needed.
+- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.2.bin`. This resets the saved settings, the Wi-Fi password included.
 
 If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Once a launcher was installed over Wi-Fi, only use the full file at 0x0 with the cable: the board may be running from the other half of its memory, and then the file at 0x10000 is not the one that starts.
 

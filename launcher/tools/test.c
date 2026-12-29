@@ -118,6 +118,15 @@ static int reading(void) // the messages of the voice server, and what is sent t
         for (int j = 0; j < 1440; j++) if (abs(s[j]) > top) top = abs(s[j]);
         if (top < L[k].lowest || top > L[k].highest) bad++, printf("louder: %d became %d\n", L[k].in, top);
     }
+    ear_t e = { 0 };
+    int done = 0;
+    for (int i = 0; i < 100 && !done; i++) { // a room, a knock, a word, a pause of 0.9 seconds, a word, and nothing more
+        static short s[1440];
+        const bool voice = i == 5 || (i >= 25 && i < 32) || (i >= 47 && i < 55);
+        for (int j = 0; j < 1440; j++) s[j] = (j / 40 % 2 ? 1 : -1) * (voice ? 900 : 30 + rand() % 9);
+        if (talk_ear(&e, s, 1440) == EAR_DONE) done = i;
+    }
+    if (done != 74) bad++, printf("the question was over at %d\n", done);
     printf("messages: %d wrong\n", bad);
     return bad;
 }

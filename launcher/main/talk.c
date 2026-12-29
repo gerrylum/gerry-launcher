@@ -49,6 +49,8 @@ static char id[18], session[64], used[TALK_SERVER];
 static int64_t since, voice_at;         // when this state began; when the server last heard somebody
 static bool all_said;
 static louder_t loud;
+static ear_t ear;
+static int64_t silence_at;              // when the next piece of silence is due
 #define KEPT 80000                      // 25 seconds of sound for the server
 static uint8_t *kept;                   // what was sent: a length in two bytes, then the sound, and so on
 static int kept_n, kept_at = -1;        // -1: it is not being played
@@ -229,20 +231,50 @@ static void begin(void)
     all_said = false;
     kept_n = 0;
     loud = (louder_t){ 1, 0 };
+    ear = (ear_t){ 0 };
     speaker_listen(true);
     since = esp_timer_get_time();
 }
-static void hear(void) // sends what the microphone picked up
+static bool send_sound(const uint8_t *s, int n)
+{
+    uint8_t p[400]; // a copy, as it is scrambled in place
+    memcpy(p, s, n);
+    return esp_transport_ws_send_raw(link_, WS_TRANSPORT_OPCODES_BINARY | WS_TRANSPORT_OPCODES_FIN, (char *)p, n, 2000) >= 0;
+}
+// The question goes out in one piece when it is over. Sent while it is spoken, the server would take every pause for its
+// end, and what is said after the pause makes it drop the answer. What comes at once has no pauses, by its clock.
+static void ask(void)
+{
+    speaker_listen(false);
+    ESP_LOGI(TAG, "question: %d bytes", kept_n);
+    for (int at = 0; at < kept_n;) {
+        const int n = kept[at] << 8 | kept[at + 1];
+        if (!send_sound(kept + at + 2, n)) { fail("The connection broke."); return; }
+        at += 2 + n;
+    }
+    silence_at = esp_timer_get_time();
+    go(TALK_THINKING);
+}
+static void silence(void) // tells the server, after all of the question, that it is over
+{
+    uint8_t packet[400];
+    memset(pcm, 0, FRAME * 2);
+    int n = opus_encode(enc, pcm, FRAME, packet, sizeof packet);
+    if (n > 0 && !send_sound(packet, n)) fail("The connection broke.");
+    silence_at += 60000;
+}
+static void hear(void) // keeps what the microphone picks up
 {
     uint8_t packet[400];
     while (speaker_heard(pcm, FRAME)) {
+        const int what = talk_ear(&ear, pcm, FRAME);
         talk_louder(&loud, pcm, FRAME);
         int n = opus_encode(enc, pcm, FRAME, packet, sizeof packet);
-        if (n > 0 && kept_n + 2 + n <= KEPT) { kept[kept_n] = n >> 8; kept[kept_n + 1] = n; memcpy(kept + kept_n + 2, packet, n); kept_n += 2 + n; } // before it is sent, which scrambles it
-        if (n > 0 && esp_transport_ws_send_raw(link_, WS_TRANSPORT_OPCODES_BINARY | WS_TRANSPORT_OPCODES_FIN, (char *)packet, n, 2000) < 0) { fail("The connection broke."); return; }
+        if (n > 0 && what != EAR_LONG_PAUSE && kept_n + 2 + n <= KEPT) { kept[kept_n] = n >> 8; kept[kept_n + 1] = n; memcpy(kept + kept_n + 2, packet, n); kept_n += 2 + n; }
         if (now.state == TALK_JOINING) go(TALK_LISTENING);
         float l = speaker_loudness();
         SET(now.level = l);
+        if (what == EAR_DONE) { ask(); return; }
     }
 }
 static void add_sentence(const char *s)
@@ -293,8 +325,9 @@ static void pump(void)
     }
     if (state == TALK_JOINING || state == TALK_LISTENING) hear();
     if (state == TALK_JOINING && t - since > 3 * SECOND) fail("The microphone didn\2t start.");
-    if (state == TALK_LISTENING && t - since > 25 * SECOND && now.state == state) { speaker_listen(false); microphone("stop"); go(TALK_THINKING); }
-    if (state == TALK_THINKING && now.state == state && t - since > (now.heard[0] ? 90 : 10) * SECOND) {
+    if (state == TALK_LISTENING && t - since > 25 * SECOND && now.state == state) ask();
+    if (state == TALK_THINKING && now.state == state && !now.heard[0] && t >= silence_at) silence();
+    if (state == TALK_THINKING && now.state == state && t - since > (now.heard[0] ? 90 : 15) * SECOND) {
         const bool deaf = !now.heard[0];
         fail(deaf ? "I didn\2t catch that." : "The answer took too long.");
         if (deaf && kept_n) SET(now.replay = true);
@@ -314,7 +347,7 @@ static void do_(int what)
 {
     const int state = now.state;
     if (what == ASK_START) { begin(); return; }
-    if (what == ASK_SEND && state == TALK_LISTENING) { hear(); if (now.state != state) return; speaker_listen(false); if (microphone("stop")) go(TALK_THINKING); else fail("The connection broke."); return; }
+    if (what == ASK_SEND && state == TALK_LISTENING) { hear(); if (now.state == state) ask(); return; }
     if (what == ASK_REPLAY && now.replay && (state == TALK_IDLE || state == TALK_FAILED)) {
         quiet();
         hang_up();
