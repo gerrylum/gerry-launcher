@@ -1,6 +1,6 @@
 // PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
 // that redrawing only what changed gives the same picture as redrawing everything.
-// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/package.c main/json.c main/talk_read.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
+// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
 // and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 10.
 #include "ui.h"
@@ -130,6 +130,25 @@ static int reading(void) // the messages of the voice server, and what is sent t
     printf("messages: %d wrong\n", bad);
     return bad;
 }
+static int networks(void) // the remembered Wi-Fi networks
+{
+    logins_t l = { 0 };
+    int bad = 0;
+    for (int i = 0; i < 8; i++) { login_t a = { "", "password" }; snprintf(a.ssid, 33, "net%d", i); if (!logins_first(&l, &a)) bad++; }
+    if (l.n != MAX_LOGINS || strcmp(l.login[0].ssid, "net7") || strcmp(l.login[MAX_LOGINS - 1].ssid, "net2")) bad++; // the oldest two made room
+    if (logins_first(&l, &l.login[0])) bad++;
+    if (!logins_first(&l, &l.login[3]) || strcmp(l.login[0].ssid, "net4") || strcmp(l.login[1].ssid, "net7") || l.n != MAX_LOGINS) bad++;
+    login_t other = { "net4", "another one" };
+    if (!logins_first(&l, &other) || l.n != MAX_LOGINS || strcmp(l.login[0].password, "another one")) bad++;
+    logins_remove(&l, "net4"); logins_remove(&l, "nowhere");
+    if (l.n != MAX_LOGINS - 1 || logins_find(&l, "net4") >= 0 || logins_find(&l, "net7") || l.login[l.n].password[0] || !logins_sound(&l)) bad++;
+    while (l.n) logins_remove(&l, l.login[0].ssid);
+    if (l.login[0].ssid[0] || !logins_sound(&l)) bad++;
+    l.n = 1; if (logins_sound(&l)) bad++;
+    l.n = 99; if (logins_sound(&l)) bad++;
+    printf("networks: %d wrong\n", bad);
+    return bad;
+}
 static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the picture must never go stale
 {
     int bad = 0, shot = 0;
@@ -139,7 +158,7 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         int kind = rand() % 10, hold = kind == 0 ? 40 : 1 + rand() % 14;
         if (kind < 5) tx = x, ty = y;
         if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
-        if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 8; net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
+        if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 9; for (int k = 0; k < 9; k++) { net.ap[k].saved = rand() % 2; net.ap[k].rssi = rand() % 4 ? -50 - rand() % 40 : 0; } net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
         if (rand() % 12 == 0) { extern void ui_keys(int); ui_open(8); ui_keys(rand() % 3); }
         if (rand() % 6 == 0) { extern void ui_page(int); ui_page(7 + rand() % 9); }
         if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 8 + rand() % 3, .name = "1.1.0", .note = { "One", "Two" } }, .why = "Why" };
@@ -188,13 +207,14 @@ int main(int c, char **v)
     if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
     card_in();
-    if (reading()) return 1;
+    if (reading() || networks()) return 1;
     strcpy(ui_server, "192.168.1.20");
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
     f = fopen(v[2], "r");
     char line[80], cmd; float a[3], x = 0, y = 0; int bad = 0; char path0[300];
     static const char *const AP[7] = { "Home", "Attic 2G", "Café Wi-Fi", "A rather long network name 12345", "Guests", "Printer", "Next door" };
-    for (int i = 0; i < 7; i++) { strcpy(net.ap[i].ssid, AP[i]); net.ap[i].rssi = -45 - i * 8; net.ap[i].open = i == 2 || i == 4; }
+    for (int i = 0; i < 7; i++) { strcpy(net.ap[i].ssid, AP[i]); net.ap[i].rssi = -45 - i * 8; net.ap[i].open = i == 2 || i == 4; net.ap[i].saved = !i || i == 3; }
+    strcpy(net.ap[7].ssid, "My phone"); net.ap[7].saved = true;
     net.town[0] = (town_t){ "Chicago", "Illinois, United States", 41.85f, -87.65f, true }; net.town[1] = (town_t){ "Chicago Heights", "Illinois, United States", 41.5f, -87.6f, true }; net.ntowns = 2;
     while (fgets(line, sizeof line, f)) {
         a[0] = a[1] = a[2] = 0;
@@ -214,6 +234,7 @@ int main(int c, char **v)
         if (cmd == 'A') { char w[TALK_SERVER] = ""; sscanf(line, "A %47s", w); strcpy(ui_server, w); }
         if (cmd == 'I') { extern void ui_timer(int, const char *); char w[20] = ""; sscanf(line, "I %*d %14s", w); ui_timer((int)a[0], w); }
         if (cmd == 'B') ui_home();
+        if (cmd == 'E') ui_anywhere = a[0] > 0;
         if (cmd == 'X') ms += a[0] * 1000;
         if (cmd == 'J') for (int i = 0; i < a[0]; i++) { if (ui_wants_motion()) ui_motion(1.4f, .3f, 0, 1 / 60.f); step(); }
         if (cmd == 'P') { char n[80]; sscanf(line, "P %79s", n); snprintf(path0, sizeof path0, "%s/%s.ppm", v[3], n); ppm(path0); }

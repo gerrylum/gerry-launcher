@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/time.h>
 #include "esp_attr.h"
 #include "esp_crt_bundle.h"
@@ -36,8 +37,8 @@ typedef struct { int what, bits; bool keep; char a[41], b[65]; } msg_t;
 static QueueHandle_t box;
 static SemaphoreHandle_t lock;
 EXT_RAM_BSS_ATTR static net_t now;            // guarded by lock, as are the next four
-static bool changed, login_new, clock_new;
-static login_t login;
+static bool changed, logins_new, clock_new;
+EXT_RAM_BSS_ATTR static logins_t logins;
 static town_t town;
 static int offset;           // local time minus UTC, seconds
 static bool synced;          // the internet has set the clock
@@ -61,7 +62,7 @@ bool net_read(net_t *out)
     return c;
 }
 void net_town(const town_t *t) { hold(); town = *t; let_go(); }
-bool net_login(login_t *out) { hold(); bool n = login_new; login_new = false; if (n) *out = login; let_go(); return n; }
+bool net_logins(logins_t *out) { hold(); bool n = logins_new; logins_new = false; if (n) *out = logins; let_go(); return n; }
 bool net_clock_changed(int *o) { hold(); bool n = clock_new; clock_new = false; *o = offset; let_go(); return n; }
 static void post(const msg_t *m) { if (box && xQueueSend(box, m, 0) != pdTRUE) ESP_LOGW(TAG, "busy, dropped %d", m->what); }
 void net_ask(int cmd, const char *a, const char *b)
@@ -223,12 +224,30 @@ static void install(void)
 }
 
 /* ---------- the task ---------- */
+static int mark_saved(ap_t *list, int n) // and adds the saved ones that are not here, so that they can be forgotten
+{
+    for (int i = 0; i < n; i++) list[i].saved = logins_find(&logins, list[i].ssid) >= 0;
+    for (int i = 0; i < logins.n; i++) {
+        bool here = false;
+        for (int k = 0; k < n; k++) here |= !strcmp(list[k].ssid, logins.login[i].ssid);
+        if (here) continue;
+        if (n == MAX_APS) { // in place of the weakest strange one
+            int k = n - 1;
+            while (k > 0 && list[k].saved) k--;
+            memmove(list + k, list + k + 1, (--n - k) * sizeof *list);
+        }
+        ap_t a = { .saved = true, .open = !logins.login[i].password[0] };
+        strcpy(a.ssid, logins.login[i].ssid);
+        list[n++] = a;
+    }
+    return n;
+}
 static void task(void *arg)
 {
-    bool power = false, up = false, joining = false, proven = login.ssid[0], scan_wanted = false, scanning = false, sntp = false, have = login.ssid[0];
-    int tries = 0, misses = 0;
+    bool power = false, up = false, joining = false, scan_wanted = false, scanning = false, sntp = false, have = logins.n;
+    int tries = 0, misses = 0, at = have ? 0 : -1, problem = NET_FAILED; // at: which saved network, -1 for one that was just chosen. tries: of that one, or rounds through all the saved ones
     int64_t look_at = 0, retry = 0, weather_at = 0, got_at = 0, scan_end = 0, join_end = 0;
-    login_t use = login; // the network being used or tried; `login` is the one that is stored
+    login_t use = logins.login[0]; // the network being used or tried. Only this task changes `logins`
     esp_err_t e = radio_init(on_radio);
     if (e != ESP_OK) { ESP_LOGE(TAG, "radio: %s", esp_err_to_name(e)); SET(now.state = NET_FAILED); }
     for (;;) {
@@ -244,21 +263,28 @@ static void task(void *arg)
             esp_err_t p = radio_power(power);
             if (p != ESP_OK) ESP_LOGE(TAG, "radio power: %s", esp_err_to_name(p));
             retry = t; tries = 0;
+            if (logins.n) { at = 0; use = logins.login[0]; have = true; }
             if (!power) scan_wanted = false;
-            SET(now.state = !power ? NET_OFF : have ? NET_JOINING : NET_IDLE; now.scanning = scan_wanted);
+            SET(now.state = !power ? NET_OFF : have ? NET_JOINING : NET_IDLE; now.scanning = scan_wanted; strcpy(now.ssid, use.ssid));
             break;
         case CMD_SCAN: scan_wanted = true; break;
         case CMD_JOIN:
-            if (!m.keep || strcmp(use.ssid, m.a)) { memset(&use, 0, sizeof use); strlcpy(use.ssid, m.a, sizeof use.ssid); strlcpy(use.password, m.b, sizeof use.password); proven = false; }
+            if (m.keep && logins_find(&logins, m.a) >= 0) use = logins.login[logins_find(&logins, m.a)];
+            else if (!m.keep || strcmp(use.ssid, m.a)) { memset(&use, 0, sizeof use); strlcpy(use.ssid, m.a, sizeof use.ssid); strlcpy(use.password, m.b, sizeof use.password); }
+            at = -1;
             have = true; up = joining = false; tries = 0; retry = t;
             if (power) radio_leave();
             SET(now.state = power ? NET_JOINING : NET_OFF; strcpy(now.ssid, use.ssid));
             break;
         case CMD_FORGET:
-            if (power) radio_leave();
-            have = up = joining = proven = false;
-            memset(&use, 0, sizeof use);
-            SET(memset(&login, 0, sizeof login); login_new = true; now.state = power ? NET_IDLE : NET_OFF; now.ssid[0] = 0);
+            SET(logins_remove(&logins, m.a); logins_new = true);
+            if (!strcmp(use.ssid, m.a)) { // goes on with the others
+                if (power) radio_leave();
+                up = joining = false;
+                have = logins.n; at = have ? 0 : -1; use = logins.login[0]; // zeros without any
+                tries = 0; retry = t + 1000000;
+                SET(now.state = !power ? NET_OFF : have ? NET_JOINING : NET_IDLE; strcpy(now.ssid, use.ssid));
+            } else if (at >= 0) at = MAX(0, logins_find(&logins, use.ssid));
             break;
         case CMD_FIND: SET(now.find = up ? FIND_BUSY : FIND_FAILED; now.ntowns = 0); if (up) find_town(m.a); break;
         case CMD_LOOK: if (up) { look(); look_at = esp_timer_get_time() + 24 * 60 * MINUTE; } else up_failed("No Wi-Fi connection."); break;
@@ -267,28 +293,40 @@ static void task(void *arg)
         case MSG_EVENT:
             if (m.bits == RADIO_SCANNED && scanning) {
                 EXT_RAM_BSS_ATTR static ap_t list[MAX_APS];
-                int n = radio_networks(list, MAX_APS);
+                int n = mark_saved(list, radio_networks(list, MAX_APS));
                 scanning = false;
                 SET(memcpy(now.ap, list, sizeof list); now.naps = n; now.scanning = false);
             }
             if (m.bits == RADIO_UP && have && power && !up) {
                 up = true; joining = false; tries = 0;
-                SET(now.state = NET_ON; if (memcmp(&login, &use, sizeof use)) { login = use; login_new = true; });
-                proven = true;
+                SET(now.state = NET_ON; strcpy(now.ssid, use.ssid); logins_new |= logins_first(&logins, &use));
+                at = 0;
                 if (!sntp) { const esp_sntp_config_t s = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org"); sntp = esp_netif_sntp_init(&s) == ESP_OK; }
                 else esp_sntp_restart();
                 if (weather_at < t || misses) weather_at = t;
                 misses = 0;
             }
             if (m.bits == RADIO_DOWN && have && power && (up || joining)) {
-                int problem = radio_problem();
-                up = joining = false;
-                tries++;
-                // A known network is tried for good, at growing distances. A new one gets three tries, as the first often fails for no reason.
-                bool stop = !proven && tries >= 3;
+                const int why = radio_problem();
                 static const uint8_t WAIT[] = { 1, 2, 5, 15, 30, 60 };
-                retry = stop ? INT64_MAX : t + (proven ? WAIT[tries < 6 ? tries - 1 : 5] : 1) * 1000000LL;
-                if (stop || (proven && tries >= 3)) SET(now.state = problem); else SET(now.state = NET_JOINING);
+                const bool was = up;
+                up = joining = false;
+                if (was) { retry = t + 1000000; SET(now.state = NET_JOINING); break; } // the same one again first
+                if (at < 0) { // Just chosen: three tries, as the first often fails for no reason. Then there is time to read why, and it is back to the saved ones
+                    if (++tries < 3) { retry = t + 1000000; SET(now.state = NET_JOINING); break; }
+                    SET(now.state = why);
+                    tries = 0; retry = INT64_MAX;
+                    if (logins.n) { at = 0; use = logins.login[0]; retry = t + 20 * 1000000LL; }
+                    break;
+                }
+                // The saved ones are tried for good, one after the other, with growing pauses between the rounds
+                if (!at) problem = why;
+                at = (at + 1) % logins.n;
+                use = logins.login[at];
+                if (!at) tries++;
+                retry = t + (at ? 300000 : WAIT[tries < 6 ? tries - 1 : 5] * 1000000LL);
+                const bool lost = tries >= (logins.n > 1 ? 1 : 3); // keeps trying, but says so
+                SET(now.state = lost ? problem : NET_JOINING; strcpy(now.ssid, lost ? logins.login[0].ssid : use.ssid));
             }
             break;
         }
@@ -305,6 +343,7 @@ static void task(void *arg)
         if (scanning && t > scan_end) { scanning = false; SET(now.scanning = false); }
         if (have && !up && !joining && !scanning && t >= retry) {
             joining = radio_join(use.ssid, use.password) == ESP_OK;
+            if (at == 0 && !tries && strcmp(now.ssid, use.ssid)) SET(now.state = NET_JOINING; strcpy(now.ssid, use.ssid)); // after a chosen one that failed
             join_end = t + 25 * 1000000LL;
             retry = t + 10 * 1000000LL; // if it could not even start
         }
@@ -329,10 +368,10 @@ static void task(void *arg)
         if (age != now.age_min) SET(now.age_min = age);
     }
 }
-void net_start(const login_t *known, const town_t *place, int utc_offset)
+void net_start(const logins_t *known, const town_t *place, int utc_offset)
 {
-    login = *known; town = *place; offset = utc_offset;
-    strcpy(now.ssid, login.ssid);
+    logins = *known; town = *place; offset = utc_offset;
+    strcpy(now.ssid, logins.login[0].ssid);
     version = atoi(esp_app_get_description()->version);
     int bad = updater_failed_version();
     if (bad > version) { now.update.state = UP_FAILED; now.update.why = "The last one didn\2t start here."; }
