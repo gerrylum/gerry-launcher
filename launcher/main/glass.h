@@ -10,13 +10,13 @@
 
 typedef struct { uint16_t w, h; const uint16_t *rgb; const uint8_t *a; const int8_t *nx, *ny; } asset_t;
 
-enum { OP_GLASS, OP_RR, OP_MASK, OP_BLIT, OP_SPRITE, OP_GLYPH, OP_ARC, OP_CANVAS };
+enum { OP_GLASS, OP_RR, OP_MASK, OP_BLIT, OP_SPRITE, OP_GLYPH, OP_ARC, OP_CANVAS, OP_SCALED };
 typedef struct __attribute__((packed)) {
     rect_t b;               // clipped bounds on screen
     uint8_t type, alpha;    // alpha is the tint strength for glass
     uint8_t r, g, bl, pad;
     uint16_t asset;
-    int16_t p[5];           // x y w h r, in half pixels. Arc: centre, radius, half thickness, length (32767 = full circle). Canvas: x y w h in whole pixels, r
+    int16_t p[5];           // x y w h r, in half pixels. Arc: centre, radius, half thickness, length (32767 = full circle). Canvas: x y w h in whole pixels, r. Scaled: x y in 1/8 px, source pixels per pixel in 1/4096
     uint16_t serial;        // tells reused text slots apart
 } op_t;
 
@@ -56,7 +56,7 @@ typedef struct {
 // (blur * s1 + wallpaper * s2 + k32) / 32, so all the lighting maths is done once per depth.
 typedef struct { uint32_t k32; uint8_t s1, s2, disp, cover; } edge_t;
 typedef struct { uint32_t key; float lx, ly; int epoch, tr, tg, tb; const uint16_t *frost; edge_t e[4][BEZEL * 2 + 2]; } look_t; // left, right, top, bottom
-enum { T_WALL = 8, T_LENS, T_SWAP, T_COUNT }; // after the operation types
+enum { T_WALL = 9, T_LENS, T_SWAP, T_COUNT }; // after the operation types
 typedef struct { look_t look[4]; int next; uint32_t cyc[T_COUNT]; } tint_t; // one per render core: small cache, and CPU cycles spent per kind of drawing
 
 void glass_init(void);

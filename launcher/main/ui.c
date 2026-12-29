@@ -23,7 +23,7 @@ static int rnd(float v) { return (int)floorf(v + .5f); }
 #define INK 0x0C1016
 #define SMOKE 0x6B0A0D14u // tint strength, then colour
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
-enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_OWN = FIRST_TEXT + MAX_TEXT, MAX_OWN = 64, FIRST_ICON = FIRST_OWN + MAX_OWN, MAX_ASSETS = FIRST_ICON + MAX_SHELF * ICON_SIZES };
+enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_OWN = FIRST_TEXT + MAX_TEXT, MAX_OWN = 64, FIRST_ICON = FIRST_OWN + MAX_OWN, FIRST_KEY = FIRST_ICON + MAX_SHELF * ICON_SIZES, KEY_PICS = 100, MAX_ASSETS = FIRST_KEY + KEY_PICS * 2 };
 enum { OWN_FONTS = 12, MAX_APPS = APPS + MAX_SHELF }; // apps from APPS on are on the memory card
 _Static_assert(FONTS == FONT_104_6 + 1 && F104_6 == FONT_104_6 && F50_6 == FONT_50_6 && F20_5 == FONT_20_5, "the names in app.h");
 #define TEXT_BYTES (320 * 1024)
@@ -134,7 +134,14 @@ static struct {
 static bool moving;
 static struct { char id[16]; uint8_t data[APP_SAVED]; int n; bool dirty; double since; } keep;
 enum { SH_OFF, SH_ONCE, SH_LOCK };
-static struct { char text[65]; int n, shift, symbols, key; bool town, repeated; double since; } kb = { .key = -1 };
+static struct {
+    char text[65];
+    int n, shift, symbols, key; // key: the one under the finger, -1 for none
+    int part;                   // of the page that is touched, -1 for none
+    int from;                   // symbols page to go back to after a slide from 123, -1 otherwise
+    bool town, repeated, moved, fresh;
+    double since;
+} kb = { .key = -1, .part = -1 };
 static bool redraw_all;
 
 static void springs_init(void)
@@ -613,51 +620,80 @@ static void view_clock(void) // set the time and date
     hit(100, 366, 168, 62, H_DONE, 0);
 }
 /* ---------- keyboard ---------- */
-// Keys are narrow, so the one under the finger shows large above it, and lifting the finger types it.
+// Floating letters after the keyboard of the comma four: the nearest one is meant, jumps up large and pushes the others
+// aside; lifting the finger types it. Neighbours in a row sit at different heights, which puts them a third farther apart.
 enum { K_SHIFT = 1, K_DEL, K_SET, K_GO };
-typedef struct { float x, w; uint8_t c, row; } kkey_t;
-#define KEY_TOP 156
-#define KEY_ROW 65
+enum { KB_LETTERS, KB_DEL, KB_GO }; // what a touch on the keyboard page began on
+enum { PIC_AA = 94, PIC_123, PIC_ABC, PIC_MORE, PIC_SPACE, PIC_SHADOW };
+#define KEYS 30
+#define KEY_TOP 130    // above this a lifted finger types nothing
+typedef struct { float x, y; uint8_t c, row, col; } kkey_t;
+typedef struct { float x[4], v[4]; bool on; } fly_t; // a letter on its way: middle, size, opacity
+EXT_RAM_BSS_ATTR static fly_t fly[3][10];
+static struct { uint16_t size; struct { int16_t cx, cy; } l[2]; } key_pic[KEY_PICS];
+
+static bool keys_init(const void *letters)
+{
+    const uint8_t *p = letters;
+    if (memcmp(p, "KEY1", 4)) return false;
+    for (int i = 0; i < KEY_PICS; i++) {
+        const uint8_t *h = p + 4 + i * 28;
+        memcpy(&key_pic[i].size, h, 2);
+        for (int j = 0; j < 2; j++) {
+            const uint8_t *q = h + 4 + j * 12;
+            asset_t *a = &A[FIRST_KEY + i * 2 + j];
+            memcpy(&a->w, q, 2); memcpy(&a->h, q + 2, 2);
+            memcpy(&key_pic[i].l[j].cx, q + 4, 2); memcpy(&key_pic[i].l[j].cy, q + 6, 2);
+            a->a = p + u32(q + 8);
+        }
+    }
+    return true;
+}
+static void key_picture(int id, int pic, float x, float y, float size, uint32_t c, float al)
+{
+    uint8_t a = opacity(clampf(al, 0, 1));
+    size = MAX(4, rnd(size * 4) * .25f);
+    if (!a) return;
+    int j = size <= key_pic[pic].size * .53f, t = FIRST_KEY + pic * 2 + j;
+    float k = size / (key_pic[pic].size >> j); // screen pixels per picture pixel
+    int X = rnd((x + G.x - key_pic[pic].l[j].cx * k / 16) * 4) * 2, Y = rnd((y + G.y - key_pic[pic].l[j].cy * k / 16) * 4) * 2;
+    op_t *o = push(id, OP_SCALED, X * .125f, Y * .125f, X * .125f + A[t].w * k, Y * .125f + A[t].h * k);
+    colour(o, c, a);
+    o->asset = t;
+    o->p[0] = X; o->p[1] = Y; o->p[2] = rnd(4096 / k);
+}
 static int keys(kkey_t *k)
 {
-    static const char *const R[4][3] = { { "qwertyuiop", "asdfghjkl", "zxcvbnm" }, { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" }, { "1234567890", "@#$_&-+()/", "*\"':;!?" }, { "[]{}<>^~`|", "=%\\_-+*/:", ".,?!'\";" } };
+    static const char *const R[4][3] = { { "qwertyuiop", "asdfghjkl ", "\1zxcvbnm\3" }, { "QWERTYUIOP", "ASDFGHJKL ", "\1ZXCVBNM\3" }, { "1234567890", "-/:;()$&@\"", "\1~.,?!'#%\3" }, { "1234567890", "`[]{}^*+=_", "\1\\|<>\3" } };
     const char *const *set = R[kb.symbols ? 1 + kb.symbols : kb.shift != SH_OFF];
     int n = 0;
-    for (int r = 0; r < 3; r++) {
-        int len = strlen(set[r]);
-        if (r == 2) k[n++] = (kkey_t){ 4, 50, K_SHIFT, 2 };
-        for (int i = 0; i < len; i++) k[n++] = (kkey_t){ SCR_W / 2 - len * 18 + i * 36, 36, set[r][i], r };
-        if (r == 2) k[n++] = (kkey_t){ 314, 50, K_DEL, 2 };
-    }
-    static const kkey_t LAST[5] = { { 4, 64, K_SET, 3 }, { 68, 38, ',', 3 }, { 106, 116, ' ', 3 }, { 222, 38, '.', 3 }, { 260, 104, K_GO, 3 } };
-    for (int i = 0; i < 5; i++) k[n++] = LAST[i];
+    for (int r = 0; r < 3; r++) for (int i = 0, len = strlen(set[r]); i < len; i++)
+        k[n++] = (kkey_t){ 24 + i * 320.f / (len - 1), 190 + r * 94 + (i & 1 ? 16 : -16), set[r][i], r, i };
     return n;
 }
-#define KEYS 36
 static void open_keys(bool town)
 {
     memset(&kb, 0, sizeof kb);
-    kb.town = town; kb.key = -1; kb.shift = town ? SH_ONCE : SH_OFF;
+    kb.town = town; kb.key = kb.from = kb.part = -1; kb.shift = town ? SH_ONCE : SH_OFF;
+    kb.fresh = true;
     st.page = P_KEYS;
 }
 static int key_at(float x, float y)
 {
     kkey_t k[KEYS];
-    int n = keys(k), row = (int)clampf((y - KEY_TOP) / KEY_ROW, 0, 3), best = -1;
+    int n = keys(k), best = -1;
     float d = 1e9f;
-    if (y < KEY_TOP - 46) return -1; // sliding up and away types nothing
-    for (int i = 0; i < n; i++) if (k[i].row == row) {
-        float e = x < k[i].x ? k[i].x - x : x > k[i].x + k[i].w ? x - k[i].x - k[i].w : 0;
+    if (y < KEY_TOP) return -1; // sliding up and away types nothing
+    for (int i = 0; i < n; i++) {
+        float e = hypotf(k[i].x - x, k[i].y + 8 - y) - (i == kb.key ? 5 : 0); // fingers land low; and no flicker between two
         if (e < d) { d = e; best = i; }
     }
     return best;
 }
-static void press_key(int i)
+static void press_key(int c)
 {
-    kkey_t k[KEYS];
-    int n = keys(k), most = kb.town ? 40 : 63;
-    if (i < 0 || i >= n) return;
-    switch (k[i].c) {
+    int most = kb.town ? 40 : 63;
+    switch (c) {
     case K_SHIFT: if (kb.symbols) kb.symbols = 3 - kb.symbols; else kb.shift = (kb.shift + 1) % 3; break;
     case K_SET: kb.symbols = !kb.symbols; break;
     case K_DEL: if (kb.n) kb.text[--kb.n] = 0; break;
@@ -667,10 +703,81 @@ static void press_key(int i)
         break;
     default:
         if (kb.n >= most) return;
-        kb.text[kb.n++] = k[i].c; kb.text[kb.n] = 0;
+        kb.text[kb.n++] = c; kb.text[kb.n] = 0;
         if (kb.shift == SH_ONCE) kb.shift = SH_OFF;
-        if (kb.town && k[i].c == ' ' && !kb.symbols && kb.shift == SH_OFF) kb.shift = SH_ONCE;
+        if (kb.town && c == ' ' && kb.shift == SH_OFF) kb.shift = SH_ONCE;
     }
+}
+static void keys_down(int part, float x, float y, double t)
+{
+    kkey_t k[KEYS];
+    kb.part = part;
+    kb.since = t; kb.moved = kb.repeated = false; kb.from = kb.key = -1;
+    if (part != KB_LETTERS) return;
+    kb.key = key_at(x, y);
+    keys(k);
+    if (kb.key < 0 || !(k[kb.key].c == K_SET || (k[kb.key].c == K_SHIFT && kb.symbols))) return;
+    kb.from = kb.symbols; // the other page opens at once, so the finger can slide on to a character
+    press_key(k[kb.key].c);
+    kb.key = -1;
+    kb.key = key_at(x, y);
+}
+static void keys_move(int part, float x, float y, float far)
+{
+    if (far > 14) kb.moved = true;
+    if (part == KB_LETTERS && (kb.from < 0 || kb.moved)) kb.key = key_at(x, y);
+}
+static void keys_up(int part, bool inside)
+{
+    kkey_t k[KEYS];
+    int i = kb.key, from = kb.from;
+    kb.key = kb.from = kb.part = -1;
+    if (st.page != P_KEYS) return;
+    if (part != KB_LETTERS) { if (inside && !kb.repeated) press_key(part == KB_DEL ? K_DEL : K_GO); kb.repeated = false; return; }
+    if (from >= 0 && !kb.moved) return; // a tap on 123: its page stays
+    if (i < 0 || i >= keys(k)) { if (from >= 0) kb.symbols = from; return; }
+    press_key(k[i].c);
+    if (from >= 0 && k[i].c >= ' ') kb.symbols = from;
+}
+static float slope(float v, float a, float b, float p, float q) { return mix(p, q, ramp(v, a, b)); }
+static bool keys_step(float dt) // where every letter wants to be, and a step on the way there
+{
+    if (st.page != P_KEYS) return false;
+    kkey_t k[KEYS];
+    int n = keys(k), steps = MAX(1, (int)ceilf(dt / .004f));
+    const kkey_t *s = kb.key >= 0 && kb.key < n ? &k[kb.key] : 0;
+    bool moving = false, used[3][10] = { 0 };
+    float h = dt / steps;
+    for (int i = 0; i < n; i++) {
+        bool word = k[i].c < ' ';
+        float to[4] = { k[i].x, k[i].y, word ? 21 : 36, 1 };
+        if (s == &k[i]) { to[0] += slope(to[0], 0, SCR_W, 70, -70); to[1] = MAX(to[1] - 112, 64); to[2] = word ? 54 : 104; }
+        else if (s) {
+            float dx = k[i].x - s->x, dy = k[i].y - s->y, d = hypotf(dx, dy), p = slope(d, 0, 190, 16, 0) / d;
+            to[0] += dx * p; to[1] += dy * p; to[2] *= slope(d, 0, 115, 2, 1); to[3] = slope(d, 0, 76, 1, .35f);
+        }
+        fly_t *f = &fly[k[i].row][k[i].col];
+        used[k[i].row][k[i].col] = true;
+        if (kb.fresh || !f->on) { memcpy(f->x, to, sizeof to); memset(f->v, 0, sizeof f->v); f->on = true; continue; }
+        for (int j = 0; j < 4; j++) {
+            if (f->x[j] == to[j] && !f->v[j]) continue;
+            for (int q = 0; q < steps; q++) { f->v[j] += ((to[j] - f->x[j]) * 700 - f->v[j] * 44) * h; f->x[j] += f->v[j] * h; }
+            float near = j == 3 ? .01f : .1f;
+            if (fabsf(f->x[j] - to[j]) < near && fabsf(f->v[j]) < near * 20) { f->x[j] = to[j]; f->v[j] = 0; } else moving = true;
+        }
+    }
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 10; c++) fly[r][c].on &= used[r][c];
+    kb.fresh = false;
+    return moving;
+}
+static void draw_key(int id, const kkey_t *k)
+{
+    const float *f = fly[k->row][k->col].x;
+    int pic = k->c == K_SHIFT ? kb.symbols == 1 ? PIC_MORE : kb.symbols ? PIC_123 : PIC_AA : k->c == K_SET ? kb.symbols ? PIC_ABC : PIC_123 : k->c == ' ' ? PIC_SPACE : k->c - 33;
+    bool strong = k->c == K_SHIFT && !kb.symbols && kb.shift != SH_OFF;
+    if (strong) rr(V0 + 12, f[0] - f[2] * .8f, f[1] - f[2] * .7f, f[2] * 1.6f, f[2] * 1.4f, f[2] * .5f, WHITE, clampf(f[3], 0, 1) * .92f);
+    key_picture(id, pic, f[0], f[1], f[2], strong ? INK : WHITE, f[3]);
+    if (strong && kb.shift == SH_LOCK) rr(V0 + 13, f[0] - f[2] * .4f, f[1] + f[2] * .45f, f[2] * .8f, 2, 1, INK, clampf(f[3], 0, 1));
 }
 static void view_keys(void)
 {
@@ -678,42 +785,36 @@ static void view_keys(void)
     int n = keys(k);
     char s[72];
     bool ready = kb.town ? kb.n > 1 : kb.n > 7;
-    rr(V0, 14, 78, 340, 46, 23, 0, .35f);
+    char next[2] = { kb.key >= 0 && kb.key < n && k[kb.key].c > ' ' ? k[kb.key].c : 0 }; // what lifting the finger would add
+    rr(V0, 14, 78, 194, 46, 23, 0, .35f);
     const char *t = kb.text; // the end stays in view
-    int w = 0;
-    for (int i = kb.n - 1; i >= 0; i--) { w += (glyph(&font[F23_5], kb.text[i])->adv + 255) >> 8; if (w > 292 || kb.n - i > 42) { t = kb.text + i + 1; break; } }
+    int w = next[0] ? glyph(&font[F23_5], next[0])->adv >> 8 : 0;
+    for (int i = kb.n - 1; i >= 0; i--) { w += (glyph(&font[F23_5], kb.text[i])->adv + 255) >> 8; if (w > 156 || kb.n - i > 42) { t = kb.text + i + 1; break; } }
     char part[44];
     snprintf(part, sizeof part, "%.43s", t);
-    float end = 34;
-    if (kb.n) { int a = text_asset(part, F23_5); text(V0 + 1, part, 32, 101, F23_5, WHITE, 1, 0); if (a >= 0) end = 32 + A[a].w; }
-    else text(V0 + 1, kb.town ? "Town or city" : "Password", 38, 101, F23_5, WHITE, .45f, 0);
-    rr(V0 + 2, end, 90, 2, 23, 1, RGB(120, 200, 255), 1);
+    float end = 32;
+    if (kb.n) { int a = text_asset(part, F23_5); text(V0 + 1, part, 30, 101, F23_5, WHITE, 1, 0); if (a >= 0) end = 30 + A[a].w - 2; }
+    else if (!next[0]) text(V0 + 1, kb.town ? "Town or city" : "Password", 36, 101, F23_5, WHITE, .45f, 0);
+    if (next[0]) { int a = text_asset(next, F23_5); text(V0 + 4, next, end - 2, 101, F23_5, WHITE, .5f, 0); if (a >= 0) end += A[a].w - 4; }
+    rr(V0 + 2, end + 1, 90, 2, 23, 1, RGB(120, 200, 255), 1);
     if (kb.town) snprintf(s, sizeof s, "Add a state like this: Austin, TX");
     else if (ready) { plain_text(s, st.joining, 34); }
     else snprintf(s, sizeof s, "At least 8 characters");
-    text(V0 + 3, s, SCR_W / 2, 140, F20_5, WHITE, .7f, 1);
-    for (int i = 0; i < n; i++) {
-        float y = KEY_TOP + k[i].row * KEY_ROW, x = k[i].x;
-        char c[8] = { k[i].c };
-        bool strong = false, word = k[i].c <= K_GO;
-        if (k[i].c == K_SHIFT) { strcpy(c, kb.symbols == 1 ? "#+=" : kb.symbols ? "123" : "Aa"); strong = !kb.symbols && kb.shift != SH_OFF; }
-        if (k[i].c == K_DEL) strcpy(c, "Del");
-        if (k[i].c == K_SET) strcpy(c, kb.symbols ? "abc" : "123");
-        if (k[i].c == K_GO) { strcpy(c, kb.town ? "Search" : "Join"); strong = ready; }
-        if (k[i].c == ' ') strcpy(c, "space");
-        bool down = i == kb.key;
-        rr(V0 + 4 + i * 2, x + 2, y + 2, k[i].w - 4, KEY_ROW - 6, 11, WHITE, strong ? .92f : down ? .45f : word ? .1f : .18f);
-        text(V0 + 5 + i * 2, c, x + k[i].w / 2, y + 30, word ? F20_6 : k[i].c == ' ' ? F20_5 : F25_6, strong ? INK : WHITE, k[i].c == K_GO && !ready ? .45f : 1, 1);
-        if (k[i].c == K_SHIFT && kb.shift == SH_LOCK && !kb.symbols) rr(V0 + 80, x + 15, y + 46, 20, 3, 1.5f, INK, 1);
-    }
-    hit(0, KEY_TOP - 4, SCR_W, KEY_ROW * 4 + 6, H_KEY, 0);
-    if (kb.key >= 0 && kb.key < n && k[kb.key].c > ' ') { // the bubble
+    text(V0 + 3, s, SCR_W / 2, 140, F20_5, WHITE, kb.key >= 0 ? .25f : .7f, 1);
+    rr(V0 + 5, 212, 78, 56, 46, 16, WHITE, kb.part == KB_DEL ? .45f : .16f);
+    text(V0 + 6, "Del", 240, 101, F20_6, WHITE, kb.n ? 1 : .45f, 1);
+    rr(V0 + 7, 272, 78, 82, 46, 16, WHITE, ready ? .92f : .1f);
+    text(V0 + 8, kb.town ? "Search" : "Join", 313, 101, F20_6, ready ? INK : WHITE, ready ? 1 : .45f, 1);
+    for (int i = 0; i < n; i++) if (i != kb.key) draw_key(V0 + 20 + k[i].row * 10 + k[i].col, &k[i]);
+    if (kb.key >= 0 && kb.key < n) { // on top, on a soft shadow
         const kkey_t *b = &k[kb.key];
-        float x = clampf(b->x + b->w / 2 - 34, 4, SCR_W - 72), y = KEY_TOP + b->row * KEY_ROW - 74;
-        char c[2] = { b->c };
-        rr(V0 + 81, x, y, 68, 68, 20, WHITE, 1);
-        text(V0 + 82, c, x + 34, y + 33, F30_7, INK, 1, 1);
+        const float *f = fly[b->row][b->col].x;
+        key_picture(V0 + 10, PIC_SHADOW, f[0], f[1], b->c < ' ' ? f[2] * 3 : f[2] * 1.7f, 0, .88f);
+        draw_key(V0 + 20 + b->row * 10 + b->col, b);
     }
+    hit(0, KEY_TOP, SCR_W, 294, H_KEY, KB_LETTERS);
+    hit(208, 72, 62, 58, H_KEY, KB_DEL);
+    hit(270, 72, 98, 58, H_KEY, KB_GO);
 }
 
 /* ---------- Wi-Fi and towns ---------- */
@@ -1203,7 +1304,7 @@ void ui_down(float x, float y, double t)
         if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) { F.hot = *h; F.hit = true; break; }
     }
     if (F.hit && F.hot.kind == H_APP) { F.icon = F.hot.i; S.press[F.icon].t = .86f; }
-    if (F.hit && F.hot.kind == H_KEY) { kb.key = key_at(x, y); kb.since = t; }
+    if (F.hit && F.hot.kind == H_KEY) keys_down(F.hot.i, x, y, t);
     if (!F.hit || !quiet(F.hot.kind)) S.lens.t = 1;
 }
 static float rub(float v) { return v < 0 ? v * .25f : v > 1 ? 1 + (v - 1) * .25f : v; }
@@ -1215,7 +1316,7 @@ void ui_move(float x, float y, double t)
     if (F.n == 12) { memmove(F.h, F.h + 1, sizeof F.h[0] * 11); F.n--; }
     F.h[F.n].x = x; F.h[F.n].y = y; F.h[F.n++].t = t;
     float dx = x - F.x0, dy = y - F.y0;
-    if (F.hit && F.hot.kind == H_KEY) { int k = key_at(x, y); if (k != kb.key) { kb.key = k; kb.since = t; } return; }
+    if (F.hit && F.hot.kind == H_KEY) { keys_move(F.hot.i, x, y, hypotf(dx, dy)); return; }
     if (F.mode == M_DRAG) { drag(&F.hot, x); return; }
     if (F.hit && F.hot.kind == H_OWN_DRAG && (!F.mode || F.mode == M_OWN) && !(!F.mode && F.x0 < 24 && dx > fabsf(dy))) { // the app gets the movement
         F.path += hypotf(mx, my);
@@ -1250,7 +1351,7 @@ void ui_up(void)
     F.down = false;
     S.lens.t = 0;
     press_none();
-    if (F.hit && F.hot.kind == H_KEY) { int k = kb.key; kb.key = -1; if (st.page == P_KEYS && !kb.repeated) press_key(k); kb.repeated = false; return; }
+    if (F.hit && F.hot.kind == H_KEY) { keys_up(F.hot.i, F.x >= F.hot.x && F.x < F.hot.x + F.hot.w && F.y >= F.hot.y && F.y < F.hot.y + F.hot.h); return; }
     float vx, vy;
     velocity(&vx, &vy);
     if (!F.mode) {
@@ -1404,10 +1505,8 @@ const frame_t *ui_frame(float dt, double ms)
     nd = 0;
     spread_step(dt);
     if (F.down && !F.mode && !F.longp && ms - F.t0 > 520 && !F.hit && st.app < 0 && S.ctl.t < .5f && S.sheet.t < .5f) { F.longp = true; start_spread((st.wall + 1) % 3, F.x, F.y); }
-    if (F.down && kb.key >= 0 && st.page == P_KEYS && ms - kb.since > (kb.repeated ? 90 : 500)) { // holding Del keeps deleting
-        kkey_t k[KEYS];
-        if (kb.key < keys(k) && k[kb.key].c == K_DEL) { press_key(kb.key); kb.repeated = true; kb.since = ms; }
-    }
+    if (F.down && F.hit && F.hot.kind == H_KEY && F.hot.i == KB_DEL && st.page == P_KEYS && ms - kb.since > (kb.repeated ? 90 : 500)) { press_key(K_DEL); kb.repeated = true; kb.since = ms; } // holding Del keeps deleting
+    moving |= keys_step(dt);
     float a = -.53f + env.light[0] * 1.1f, b = -.85f + env.light[1] * 1.1f, l = hypotf(a, b);
     if (l < .001f) l = 1;
     light_x = roundf(a / l * 25) / 25; light_y = roundf(b / l * 25) / 25;
@@ -1467,9 +1566,10 @@ static void take_wall(int i)
     glass_wall_changed(&scene, true);
     redraw_all = true;
 }
-bool ui_init(const void *assets, void *(*alloc)(size_t))
+bool ui_init(const void *assets, const void *letters, void *(*alloc)(size_t))
 {
     flash = assets;
+    if (!keys_init(letters)) return false;
     if (memcmp(flash, "GLA1", 4) || u32(flash + 4) != IMG_COUNT || u32(flash + 8) != DIGITS || u32(flash + 12) != FONTS) return false;
     size_t n = u32(flash + 40); // pictures and digits are drawn often, so they move to faster memory
     uint8_t *ram = alloc(n);
@@ -1516,4 +1616,5 @@ settings_t ui_settings(void)
 {
     return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), { 0 } };
 }
+void ui_keys(bool town) { open_keys(town); } // for the PC test
 void ui_open(int app) { if (app >= APPS) own_open(app); st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests

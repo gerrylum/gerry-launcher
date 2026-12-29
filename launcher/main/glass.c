@@ -535,6 +535,29 @@ HOT static void draw_sprite(const asset_t *m, const op_t *op, const strip_t *d, 
     }
 }
 
+// One-colour picture at any size, bilinear. The outermost source pixels are empty.
+HOT static void draw_scaled(const asset_t *m, const op_t *op, const strip_t *d, rect_t c)
+{
+    int al = op->alpha + 1, k = op->p[2] << 4; // source step per pixel, 16.16
+    int u0 = ((c.x0 * 8 + 4 - op->p[0]) * k >> 3) - 32768, v = ((c.y0 * 8 + 4 - op->p[1]) * k >> 3) - 32768;
+    uint16_t col = rgb565(op->r, op->g, op->bl);
+    uint32_t sp = spread(col), um = (uint32_t)(m->w - 1) << 16, vm = (uint32_t)(m->h - 1) << 16;
+    for (int y = c.y0; y < c.y1; y++, v += k) {
+        if ((uint32_t)v >= vm) continue;
+        uint16_t *o = d->px + (y - d->r.y0) * d->stride - d->r.x0;
+        const uint8_t *a = m->a + (v >> 16) * m->w, *b = a + m->w;
+        int fv = (v >> 8) & 255, u = u0;
+        for (int x = c.x0; x < c.x1; x++, u += k) {
+            if ((uint32_t)u >= um) continue;
+            int i = u >> 16, a0 = a[i], a1 = a[i + 1], b0 = b[i], b1 = b[i + 1];
+            if (!(a0 | a1 | b0 | b1)) continue;
+            int fu = (u >> 8) & 255, t = (a0 << 8) + (a1 - a0) * fu, e = (b0 << 8) + (b1 - b0) * fu;
+            uint32_t w = (uint32_t)((((t << 8) + (e - t) * fv) >> 16) * al + 1024) >> 11;
+            o[x] = w >= 32 ? col : blend(o[x], sp, w);
+        }
+    }
+}
+
 // Clock digits: thick glass, lit by precomputed surface normals.
 HOT static void draw_glyph(const scene_t *s, const frame_t *f, const asset_t *m, const op_t *op, const strip_t *d, rect_t c)
 {
@@ -637,6 +660,7 @@ void draw_op(const scene_t *s, const frame_t *f, const op_t *op, const strip_t *
     case OP_GLYPH: draw_glyph(s, f, &s->assets[op->asset], op, d, c); break;
     case OP_ARC: draw_arc(op, d, c); break;
     case OP_CANVAS: s->canvas(op, d, c); break;
+    case OP_SCALED: draw_scaled(&s->assets[op->asset], op, d, c); break;
     }
 }
 
