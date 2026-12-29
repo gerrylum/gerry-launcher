@@ -136,9 +136,9 @@ function slider(id,ic,y,v,set){D.rr(id+'t',28,y,300,62,31,WHITE,.14);D.rr(id+'f'
   const gx=grp.x;hit(28,y-4,300,70,{drag:x=>set(clamp((x-gx-28-6-31)/238,0,1))})}
 function controls(p){const y=mix(-326,8,p);D.glass('ctl',8,y,352,320,54,SMOKE);hit(8,y,352,320,{});
   within({x:6,y:Math.round(y)},()=>{
-    [['wifi','Wi-Fi',78],['bt','Bluetooth',178],['bell','Sounds',278]].forEach(([k,n,x])=>{const t=clamp(tog[k].x,0,1.1),r=36+3*Math.sin(Math.PI*clamp(t,0,1));
+    [['wifi','Wi-Fi',108],['bell','Sounds',248]].forEach(([k,n,x])=>{const t=clamp(tog[k].x,0,1.1),r=36+3*Math.sin(Math.PI*clamp(t,0,1));
       D.rr('tb'+k,x-r,62-r,r*2,r*2,r,WHITE,.14+.78*clamp(t,0,1));D.sprite('ti'+k,spr[k+(t>.5?'-k':'-w')],x,62,38);D.text('tl'+k,n,x,118,20,600,WHITE,.9,1);
-      hit(x-48,14,96,116,{tap:()=>tog[k].t=tog[k].t?0:1})});
+      hit(x-60,14,120,116,{tap:()=>tog[k].t=tog[k].t?0:1})});
     slider('br','sun',142,st.bri,v=>st.bri=v);slider('vo','vol',214,st.vol,v=>st.vol=v);
     D.text('bat',st.batt+'% battery, about 9 hours',178,296,20,600,WHITE,.8,1)})}
 

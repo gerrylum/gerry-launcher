@@ -11,6 +11,10 @@ enum { FIND_NONE, FIND_BUSY, FIND_DONE, FIND_FAILED };
 typedef struct { char ssid[33]; int8_t rssi; bool open; } ap_t;
 typedef struct { char name[30], area[36]; float lat, lon; bool fahrenheit; } town_t; // name "" is no town
 typedef struct { float temp, high, low, wind; int code; bool day; int hour[HOURS], tenths[HOURS], hours; } weather_t; // degrees C (the hours in tenths), km/h, WMO weather code
+#define NOTES 4
+typedef struct { int version; uint32_t size; uint8_t sha[32]; char note[NOTES][40]; } release_t; // a launcher on GitHub
+enum { UP_NONE, UP_LOOKING, UP_LATEST, UP_FOUND, UP_LOADING, UP_READY, UP_FAILED }; // ready: installed, starts with the next restart
+typedef struct { int state, percent; release_t release; const char *why; } update_t; // release.version is 0 while none is known
 typedef struct {
     int state, find, naps, ntowns;
     bool scanning, has_weather, weather_failed;
@@ -20,12 +24,20 @@ typedef struct {
     weather_t weather;
     int weather_hour, weather_min; // local time of the last update
     int age_min;            // minutes since then
+    update_t update;
 } net_t;
 
-enum { CMD_SCAN, CMD_JOIN, CMD_FORGET, CMD_FIND, CMD_WEATHER }; // scan; ssid + password; -; town name; the chosen town changed
+enum { CMD_SCAN, CMD_JOIN, CMD_FORGET, CMD_FIND, CMD_WEATHER, CMD_LOOK, CMD_UPDATE, CMD_STOP }; // scan; ssid + password; -; town name; the chosen town changed; is there a new launcher; install it; stop that
 
 // weather.c: reading the answers of api.open-meteo.com and geocoding-api.open-meteo.com
 bool read_weather(const char *json, weather_t *w, int *utc_offset);
 int read_towns(const char *json, town_t *out, int max); // -1 if this is not an answer
 void plain_text(char *out, const char *utf8, int size); // letters the launcher's font has
 void url_text(char *out, const char *s, int size);
+// release.c
+bool read_release(const char *text, release_t *r);
+// zones.c: 0 is no zone, which means that the weather's town decides
+int zone_count(void);
+int zone_id(int i);
+const char *zone_name(int id);
+int zone_offset(int id, int64_t utc);

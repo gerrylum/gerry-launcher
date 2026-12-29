@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include "board.h"
@@ -18,6 +19,9 @@
 #include "freertos/task.h"
 #include "net.h"
 #include "nvs_flash.h"
+#include "esp_app_desc.h"
+#include "esp_system.h"
+#include "updater.h"
 #include "panel.h"
 #include "ui.h"
 
@@ -107,6 +111,7 @@ typedef struct { kind_t kind; int x, y; int64_t t; } event_t;
 static QueueHandle_t events;
 static volatile float gravity[3];
 static volatile bool has_motion, on_usb = true, want_jolts;
+static volatile bool dark, raised; // the screen is off; the board was picked up since then
 static float jolt[3]; // how the board was pushed since the last frame, in g times seconds, gravity left out
 static portMUX_TYPE jolt_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -141,6 +146,22 @@ static void clock_start(void)
 }
 
 static void send(kind_t k, int x, int y) { event_t e = { k, x, y, esp_timer_get_time() }; xQueueSend(events, &e, k == E_MOVE ? 0 : pdMS_TO_TICKS(50)); }
+static void look_for_raise(bool touched) // from lying or hanging to where one can read it
+{
+    static float rest[3], up = 1;
+    static bool was;
+    static int steady;
+    const float x = gravity[0], y = gravity[1], z = gravity[2];
+    if (touched && fabsf(z) > .4f) up = z > 0 ? 1 : -1; // whoever touches the screen looks at it, which tells the direction of the sensor
+    if (!dark) { was = false; return; }
+    float d = hypotf(hypotf(x - rest[0], y - rest[1]), z - rest[2]);
+    if (!was) { was = true; steady = 0; d = 0; for (int i = 0; i < 3; i++) rest[i] = gravity[i]; }
+    if (d < .12f) { steady = 0; return; }
+    bool read = y > .2f && y < .97f && fabsf(x) < .45f && z * up > .1f;
+    if (++steady < 8) return; // a quarter of a second
+    if (read && d > .3f) { raised = true; for (int i = 0; i < 3; i++) rest[i] = gravity[i]; }
+    else if (steady > 60) { steady = 0; for (int i = 0; i < 3; i++) rest[i] = gravity[i]; } // it was put down differently
+}
 static void sensors(void *arg)
 {
     bool down = false, button = false, button_long = false;
@@ -173,10 +194,11 @@ static void sensors(void *arg)
         } else if (n % 4 == 0 && board_accel(g)) {
             for (int i = 0; i < 3; i++) gravity[i] = has_motion ? gravity[i] + (g[i] - gravity[i]) * .3f : g[i];
             has_motion = true;
+            look_for_raise(down);
         }
         if (n % 1250 == 0) {
             int p; bool c, u;
-            if (board_battery(&p, &c, &u)) { env.battery = p; env.charging = c; on_usb = u; }
+            if (board_battery(&p, &c, &u)) { env.battery = p; env.charging = c; env.usb = on_usb = u; }
         }
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(8));
     }
@@ -197,14 +219,19 @@ static void tilt_to_env(void)
 /* ---------- settings kept over a restart ---------- */
 static nvs_handle_t store;
 static settings_t saved;
+EXT_RAM_BSS_ATTR static order_t kept_order;
 static void settings_load(void)
 {
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) { nvs_flash_erase(); e = nvs_flash_init(); }
     settings_t s = saved = ui_settings();
-    size_t n = sizeof s;
+    uint8_t all[64];
+    size_t n = sizeof all;
     if (e || nvs_open("glass", NVS_READWRITE, &store)) { store = 0; return; }
-    if (nvs_get_blob(store, "settings", &s, &n) == ESP_OK) { saved = s; ui_load(&s); } // may come from an older version, which stored less
+    if (nvs_get_blob(store, "settings", all, &n) == ESP_OK) { memcpy(&s, all, n < sizeof s ? n : sizeof s); saved = s; ui_load(&s); } // may come from an older version, which stored less, or a newer one
+    n = sizeof(order_t);
+    if (nvs_get_blob(store, "order", ui_order(), &n) != ESP_OK) memset(ui_order(), 0, sizeof(order_t));
+    kept_order = *ui_order();
 }
 static int utc_offset = UTC_OFFSET * 3600;
 static void online_start(void) // the network, the town and the time zone from last time
@@ -220,7 +247,29 @@ static void online_start(void) // the network, the town and the time zone from l
         if (nvs_get_i32(store, "offset", &o) == ESP_OK) utc_offset = o;
     }
     net.state = !ui_settings().wifi ? NET_OFF : l.ssid[0] ? NET_JOINING : NET_IDLE;
+    net_zone(ui_settings().zone);
+    net_look_daily(ui_settings().look);
     net_start(&l, &place, utc_offset);
+}
+static void restart(void)
+{
+    if (store && memcmp(ui_order(), &kept_order, sizeof kept_order)) nvs_set_blob(store, "order", ui_order(), sizeof(order_t));
+    settings_t s = ui_settings();
+    if (store) { nvs_set_blob(store, "settings", &s, sizeof s); nvs_commit(store); }
+    panel_brightness(0);
+    esp_restart();
+}
+static void on_system(int what)
+{
+    if (what == SYS_SPEED) { env.speed = !env.speed; env.note[0] = 0; if (env.speed) strcpy(env.note, "Speed display on"); }
+    if (what == SYS_RESTART) restart();
+    if (what == SYS_ERASE) { // the whole area, so that nothing of the password is left
+        if (store) nvs_close(store);
+        nvs_flash_deinit();
+        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase());
+        panel_brightness(0);
+        esp_restart();
+    }
 }
 static void ask_net(int cmd, const char *a, const char *b)
 {
@@ -234,6 +283,8 @@ static void online(bool resting) // passes news both ways
     static bool first = true;
     int want = ui_settings().wifi && !(resting && !on_usb); // with the screen off on battery the radio is off too
     if (want != power) { power = want; net_power(want); }
+    net_zone(ui_settings().zone);
+    net_look_daily(ui_settings().look);
     if (net_read(&net)) { if (!ui_settings().wifi) net.state = NET_OFF; }
     if (ui_busy()) return; // storing takes a moment, so not while something moves
     int o;
@@ -255,6 +306,12 @@ static void online(bool resting) // passes news both ways
 }
 static void settings_save(int64_t now) // three seconds after the last change
 {
+    if (store && memcmp(ui_order(), &kept_order, sizeof kept_order)) {
+        static int64_t changed;
+        EXT_RAM_BSS_ATTR static order_t last;
+        if (memcmp(ui_order(), &last, sizeof last)) { last = *ui_order(); changed = now; }
+        if (now - changed >= 3000000) { kept_order = last; if (nvs_set_blob(store, "order", &kept_order, sizeof kept_order) == ESP_OK) nvs_commit(store); }
+    }
     static settings_t seen;
     static int64_t since;
     settings_t s = ui_settings();
@@ -266,6 +323,13 @@ static void settings_save(int64_t now) // three seconds after the last change
 
 /* ---------- apps on the memory card ---------- */
 static void app_key(char out[16], const char *id) { snprintf(out, 16, "a.%.12s", id); }
+static void forget_app(const char *id)
+{
+    char key[16];
+    app_key(key, id);
+    if (!strcmp(id, "dice")) memset(saved.old_dice, 0, sizeof saved.old_dice);
+    if (store) { nvs_erase_key(store, key); nvs_commit(store); }
+}
 EXT_RAM_BSS_ATTR static shelf_t shelf;
 static void apps(void) // passes news both ways
 {
@@ -273,6 +337,7 @@ static void apps(void) // passes news both ways
     app_main_t start;
     const char *why;
     if (ui_card_idle() && card_read(&shelf)) { ui_shelf(&shelf); card_taken(); }
+    env.card_free = card_free_mb();
     if (card_loaded(&i, &start, &why)) {
         uint8_t data[APP_SAVED];
         size_t n = sizeof data;
@@ -325,6 +390,9 @@ void app_main(void)
     if (!ok || !lens_buf || !ui_init(assets_start, keys_start, psram)) stop("Out of memory");
     ui_set_clock = clock_changed;
     ui_net = ask_net;
+    ui_system = on_system;
+    ui_clear = forget_app;
+    env.version = atoi(esp_app_get_description()->version);
     settings_load();
     speaker_init(psram);
     online_start();
@@ -344,18 +412,19 @@ void app_main(void)
     xTaskCreatePinnedToCore(sensors, "sensors", 4096, NULL, 11, NULL, 0);
     ESP_ERROR_CHECK(panel_init(80));
 
-    int64_t last = esp_timer_get_time(), touched = last, busy_us = 0;
+    int64_t last = esp_timer_get_time(), touched = last, busy_us = 0, ready_at = 0;
     int level = -1, frames = 0;
     uint32_t worst = 0;
-    bool off = false, swallow = false, stats = false;
+    bool off = false, swallow = false, glance = false, well = false;
     for (;;) {
         int64_t start = esp_timer_get_time();
         event_t e;
         while (xQueueReceive(events, &e, off ? pdMS_TO_TICKS(500) : 0)) {
             touched = start = esp_timer_get_time();
+            glance = false;
             if (off) { // the touch that wakes the screen does nothing else
                 panel_power(true);
-                off = false;
+                off = dark = false;
                 level = -1;
                 swallow = e.kind == E_DOWN;
                 last = start = esp_timer_get_time();
@@ -369,14 +438,25 @@ void app_main(void)
             case E_MOVE: ui_move(e.x, e.y, ms); break;
             case E_UP: ui_up(); break;
             case E_BUTTON: ui_home(); break;
-            case E_BUTTON_LONG: stats = !stats; env.note[0] = 0; if (stats) strcpy(env.note, "Speed display on"); break;
+            case E_BUTTON_LONG: on_system(SYS_SPEED); break;
             }
         }
         online(off);
         apps();
+        if (net.update.state == UP_READY) { if (!ready_at) ready_at = start; else if (start - ready_at > 2000000) restart(); } // the new launcher is in
+        if (off && raised && ui_settings().raise) { // picked up: on for a few seconds, or as usual once it is touched
+            panel_power(true);
+            off = dark = false; glance = true;
+            level = -1;
+            touched = last = start = esp_timer_get_time();
+            ui_redraw();
+        }
+        raised = false;
         if (off) { want_jolts = false; continue; }
+        if (!well && start > 15000000) { well = true; updater_all_well(); } // it has been drawing for a while
         int64_t idle = start - touched;
-        if (idle > (on_usb ? 600 : 120) * 1000000LL && !ui_busy()) { panel_power(false); off = true; continue; }
+        int64_t until = glance ? 10 : ui_off_after(on_usb);
+        if (until && idle > until * 1000000LL && !ui_busy() && net.update.state != UP_LOADING && net.update.state != UP_READY) { panel_power(false); off = dark = true; raised = false; continue; }
         clock_to_env();
         tilt_to_env();
         env.wall_s = start / 1e6;
@@ -400,11 +480,11 @@ void app_main(void)
         if (!ui_busy() && frames > 10) { // sum up the motion that just ended
             float fps = 1e6f * frames / busy_us;
             ESP_LOGI(TAG, "%d frames, %.1f fps, slowest %.1f ms", frames, fps, worst / 1e3f);
-            if (stats) snprintf(env.note, sizeof env.note, "%.0f fps, %.0f ms, %u KB", fps, worst / 1e3f, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) >> 10); // average, slowest frame, least free memory so far
+            if (env.speed) snprintf(env.note, sizeof env.note, "%.0f fps, %.0f ms, %u KB", fps, worst / 1e3f, (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) >> 10); // average, slowest frame, least free memory so far
             frames = 0; busy_us = 0; worst = 0;
         }
         int want = lroundf(255 * (.06f + .94f * powf(ui_settings().brightness / 100.f, 1.5f)));
-        if (idle > 30000000) want = want / 6 + 4;
+        if (ui_dim_after() && idle > ui_dim_after() * 1000000LL) want = want / 6 + 4;
         if (want != level) { // fade when dimming or waking, follow the slider at once
             if (level < 0) level = 0;
             int d = want - level, s = d / 6 ? d / 6 : d > 0 ? 1 : -1;

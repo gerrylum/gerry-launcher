@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
-#include "assets.h"
 #ifdef ESP_PLATFORM
 #include "esp_attr.h" // EXT_RAM_BSS_ATTR: big tables that are read now and then live in PSRAM, so Wi-Fi fits in internal memory
 #else
@@ -23,12 +22,12 @@ static int rnd(float v) { return (int)floorf(v + .5f); }
 #define INK 0x0C1016
 #define SMOKE 0x6B0A0D14u // tint strength, then colour
 #define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
-enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_OWN = FIRST_TEXT + MAX_TEXT, MAX_OWN = 64, FIRST_ICON = FIRST_OWN + MAX_OWN, FIRST_KEY = FIRST_ICON + MAX_SHELF * ICON_SIZES, KEY_PICS = 100, MAX_ASSETS = FIRST_KEY + KEY_PICS * 2 };
+enum { FIRST_DIGIT = IMG_COUNT, FIRST_TEXT = IMG_COUNT + DIGITS, MAX_TEXT = 160, FIRST_OWN = FIRST_TEXT + MAX_TEXT, MAX_OWN = 64, FIRST_ICON = FIRST_OWN + MAX_OWN, FIRST_KEY = FIRST_ICON + MAX_SHELF * 3, KEY_PICS = 100, MAX_ASSETS = FIRST_KEY + KEY_PICS * 2 };
 enum { OWN_FONTS = 12, MAX_APPS = APPS + MAX_SHELF }; // apps from APPS on are on the memory card
 _Static_assert(FONTS == FONT_104_6 + 1 && F104_6 == FONT_104_6 && F50_6 == FONT_50_6 && F20_5 == FONT_20_5, "the names in app.h");
 #define TEXT_BYTES (320 * 1024)
 
-env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "" };
+env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "", 0, false, false, -1 };
 EXT_RAM_BSS_ATTR net_t net;
 town_t place;
 bool ui_fahrenheit;
@@ -103,7 +102,7 @@ static int text_asset(const char *s, int fi)
 /* ---------- springs and state ---------- */
 typedef struct { float x, v, t, k, c; bool held; } spring_t;
 #define SPRING(x, k, c) { x, 0, x, k, c, false }
-static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, ready, press[MAX_APPS], tog[3], lamp[4]; } S;
+static struct { spring_t sheet, ctl, card, app, lens, bubx, buby, ready, slide, scroll, press[MAX_APPS], tog[3], lamp[4], sw[6]; } S; // slide: the sheet's rows, scroll: a page, both in 100 px
 static struct {
     int app, wall;
     float bri, vol, song, timer_left, song_dt;
@@ -111,10 +110,15 @@ static struct {
     bool play, timer_on, rec;
     int page, list_from; // page within an app; first network shown
     char joining[33];
-    uint8_t on, lamps; // bits: wi-fi, bluetooth, sounds
-} st = { .app = -1, .bri = .8f, .vol = .55f, .song = 74, .timer_left = 272, .play = true, .on = 5, .lamps = 5 };
+    uint8_t on, lamps; // bits: wi-fi, nothing, sounds
+    uint8_t dim, off, off_usb, zone;
+    bool raise, twelve, look;
+    int which;         // the app whose page is open
+    double asked;      // when "Clear" was tapped the first time
+    bool cleared;
+} st = { .dim = 1, .off = 1, .off_usb = 1, .raise = true, .look = true, .app = -1, .bri = .8f, .vol = .55f, .song = 74, .timer_left = 272, .play = true, .on = 5, .lamps = 5 };
 static struct { bool on; int wall; float x, y, r; } spread_;
-enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD };
+enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD, P_SCREEN, P_SOUND, P_TIME, P_ZONE, P_APPS, P_APP, P_UPDATE, P_ABOUT, P_ERASE, PAGES };
 // the apps on the card, and the one of them that is in memory
 EXT_RAM_BSS_ATTR static shelf_t shelf;
 enum { RUN_NONE, RUN_LOADING, RUN_PREPARING, RUN_READY, RUN_FAILED };
@@ -148,11 +152,12 @@ static void springs_init(void)
 {
     S.sheet = (spring_t)SPRING(0, 230, 23); S.ctl = (spring_t)SPRING(0, 250, 24); S.card = (spring_t)SPRING(1, 300, 29);
     S.app = (spring_t)SPRING(0, 210, 25); S.lens = (spring_t)SPRING(0, 420, 24);
-    S.ready = (spring_t)SPRING(0, 260, 32);
+    S.ready = (spring_t)SPRING(0, 260, 32); S.slide = S.scroll = (spring_t)SPRING(0, 60, 15.5f);
     S.bubx = S.buby = (spring_t)SPRING(0, 90, 9);
     for (int i = 0; i < MAX_APPS; i++) S.press[i] = (spring_t)SPRING(1, 520, 20);
     for (int i = 0; i < 3; i++) S.tog[i] = (spring_t)SPRING(st.on >> i & 1, 300, 24);
     for (int i = 0; i < 4; i++) S.lamp[i] = (spring_t)SPRING(st.lamps >> i & 1, 300, 24);
+    for (int i = 0; i < LEN(S.sw); i++) S.sw[i] = (spring_t)SPRING(0, 420, 34);
 }
 static bool step(float dt)
 {
@@ -174,9 +179,10 @@ static bool step(float dt)
 /* ---------- display list ---------- */
 enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + MAX_APPS, CTL = IL0 + MAX_APPS, BR, VO = BR + 3, SB = VO + 3,
        TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, STEPS, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
-_Static_assert(V0_END <= 256, "ids are bytes");
+enum { MAX_IDS = 288 };
+_Static_assert((int)V0_END <= (int)MAX_IDS, "ids");
 #define MAX_ITEMS 200
-typedef struct { op_t op; uint8_t id; } item_t;
+typedef struct { op_t op; uint16_t id; } item_t;
 EXT_RAM_BSS_ATTR static item_t list[2][MAX_ITEMS];
 static int count[2], cur;
 static struct { float a, x, y, cx0, cy0, cx1, cy1; } G; // group: opacity, offset, clip
@@ -258,8 +264,15 @@ static void mask(int id, int img, float cx, float cy, uint32_t c, float al)
 }
 static void app_icon(int id, int app, float cx, float cy, float w, float al)
 {
-    int size = MAX(0, MIN(19, rnd(w / 2) - 20));
-    image(id, (app < APPS ? app * 20 : FIRST_ICON + (app - APPS) * ICON_SIZES) + size, cx, cy, al);
+    int size = MAX(0, MIN(19, rnd(w / 2) - 20)), z = 40 + size * 2, own = FIRST_ICON + (app - APPS) * 3;
+    if (app < APPS) { image(id, app * 20 + size, cx, cy, al); return; }
+    for (int i = 0; i < 3; i++) if (A[own + i].w == z) { image(id, own + i, cx, cy, al); return; }
+    uint8_t a = opacity(al); // apps of the card only have the sizes at which icons rest. Between those the largest is scaled
+    if (!a) return;
+    int X = rnd(cx + G.x) - z / 2, Y = rnd(cy + G.y) - z / 2;
+    op_t *o = push(id, OP_SPRITE, X, Y, X + z, Y + z);
+    o->alpha = a; o->asset = own;
+    o->p[0] = X * 2; o->p[1] = Y * 2; o->p[2] = z * 2;
 }
 static void digit(int id, int d, float x, float y)
 {
@@ -274,13 +287,15 @@ static void digit(int id, int d, float x, float y)
 
 /* ---------- things to touch ---------- */
 enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_TIMER, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
-       H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG };
+       H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG,
+       H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM };
 typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t hits_[48];
 static int nhits;
 static void hit(float x, float y, float w, float h, int kind, int i)
 {
-    if (nhits < LEN(hits_)) hits_[nhits++] = (hit_t){ x + G.x, y + G.y, w, h, kind, i, G.x };
+    float a = MAX(y + G.y, G.cy0), b = MIN(y + G.y + h, G.cy1); // what is scrolled away can't be touched
+    if (nhits < LEN(hits_) && b > a) hits_[nhits++] = (hit_t){ x + G.x, a, w, b - a, kind, i, G.x };
 }
 static bool quiet(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_OWN_DRAG; } // no lens over these
 static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK; }
@@ -294,6 +309,11 @@ static int weekday(int y, int m, int d) { static const int8_t t[] = { 0, 3, 2, 5
 static int days_in(int y, int m) { return m == 2 ? 28 + ((y % 4 == 0 && y % 100) || y % 400 == 0) : 30 + ((m + (m > 7)) & 1); }
 static float time_left(void) { return st.timer_on ? MAX(0, (float)((st.timer_end - st.now) / 1000)) : st.timer_left; }
 static uint8_t slot[MAX_APPS]; // place of each app in the sheet; the first three are on the home screen
+enum { HIDDEN = 255 };
+static uint8_t row_of[MAX_APPS]; // every app that is there, in order, hidden ones too
+static int nshown;
+static order_t order;
+order_t *ui_order(void) { return &order; }
 static int napps(void) { return APPS + shelf.n; }
 static const char *app_name(int i) { return i < APPS ? APP[i].name : shelf.app[i - APPS].name; }
 static uint32_t app_tint(int i)
@@ -302,16 +322,72 @@ static uint32_t app_tint(int i)
     const uint8_t *t = shelf.app[i - APPS].tint;
     return (uint32_t)t[3] << 24 | RGB(t[0], t[1], t[2]);
 }
-static void place_apps(void) // the first app of the card, weather, timer, music, the rest, then the card's others
+static const char *app_id(int i)
+{
+    static char own[3] = "#";
+    if (i >= APPS) return shelf.app[i - APPS].id;
+    own[1] = '0' + i;
+    return own;
+}
+static int known(const char *id) { for (int k = 0; k < MAX_KNOWN; k++) if (!strcmp(order.app[k].id, id)) return k; return -1; }
+static int with_id(const char *id) // the app, or -1 if it is not there
+{
+    if (id[0] == '#') return id[1] >= '0' && id[1] < '0' + APPS && !id[2] ? id[1] - '0' : -1;
+    for (int i = 0; i < shelf.n; i++) if (!strcmp(shelf.app[i].id, id)) return APPS + i;
+    return -1;
+}
+static void enlist(const char *id, bool first)
+{
+    int n = 0;
+    while (n < MAX_KNOWN && order.app[n].id[0]) n++;
+    if (n == MAX_KNOWN) { // forget one that is not there
+        for (n = 0; n < MAX_KNOWN && with_id(order.app[n].id) >= 0; n++) {}
+        if (n == MAX_KNOWN) return;
+        memmove(&order.app[n], &order.app[n + 1], (MAX_KNOWN - 1 - n) * sizeof order.app[0]);
+        n = MAX_KNOWN - 1;
+    }
+    if (first) { memmove(&order.app[1], &order.app[0], n * sizeof order.app[0]); n = 0; }
+    memset(&order.app[n], 0, sizeof order.app[n]);
+    snprintf(order.app[n].id, sizeof order.app[n].id, "%s", id);
+}
+static void place_apps(void) // weather, timer, music and the rest, as long as nobody changes that. The first app that ever comes from a card goes in front, others to the end
 {
     static const uint8_t ORDER[APPS] = { 1, 2, 0, 3, 4, 5, 6, 7, 8 };
+    bool any = false;
+    for (int k = 0; k < MAX_KNOWN; k++) order.app[k].id[sizeof order.app[k].id - 1] = 0;
+    for (int i = 0; i < APPS; i++) if (known(app_id(ORDER[i])) < 0) enlist(app_id(ORDER[i]), false);
+    for (int k = 0; k < MAX_KNOWN; k++) any |= order.app[k].id[0] && order.app[k].id[0] != '#';
+    for (int i = 0; i < shelf.n; i++) if (known(app_id(APPS + i)) < 0) { enlist(app_id(APPS + i), !any); any = true; }
     int n = 0;
-    if (shelf.n) slot[APPS] = n++;
-    for (int i = 0; i < APPS; i++) slot[ORDER[i]] = n++;
-    for (int i = 1; i < shelf.n; i++) slot[APPS + i] = n++;
+    nshown = 0;
+    memset(slot, HIDDEN, sizeof slot);
+    for (int k = 0; k < MAX_KNOWN; k++) {
+        int i = order.app[k].id[0] ? with_id(order.app[k].id) : -1;
+        if (i < 0) continue;
+        row_of[n++] = i;
+        if (i == 8) order.app[k].hidden = false; // Settings has to stay
+        if (!order.app[k].hidden) slot[i] = nshown++;
+    }
 }
-static float icon_y(int i, float p) { return mix(388, 56, p) + slot[i] / 3 * mix(138, 104, p); }
+static void shift_app(int app, int by) // changes places with the neighbour that is shown
+{
+    int a = known(app_id(app)), b = -1;
+    for (int i = 0; i < napps(); i++) if (slot[i] != HIDDEN && slot[app] != HIDDEN && slot[i] == slot[app] + by) b = known(app_id(i));
+    if (a < 0 || b < 0) return;
+    __typeof__(order.app[0]) t = order.app[a];
+    order.app[a] = order.app[b]; order.app[b] = t;
+    place_apps();
+}
+static float slide_most(void) { return MAX(0, (nshown + 2) / 3 - 4) * 1.04f; }
+static float icon_y(int i, float p) { return slot[i] == HIDDEN ? 261 : mix(388, 56, p) + slot[i] / 3 * mix(138, 104, p) - S.slide.x * 100 * clampf(p, 0, 1); }
+static float icon_x(int i) { return slot[i] == HIDDEN ? SCR_W / 2 : CX[slot[i] % 3]; }
 static float icon_size(float p) { return mix(74, 64, clampf(p, 0, 1)); }
+
+/* ---------- times ---------- */
+static void clock_text(char *s, size_t n, int h, int m)
+{
+    if (st.twelve) snprintf(s, n, "%d:%02d", (h + 11) % 12 + 1, m % 100); else snprintf(s, n, "%02d:%02d", h % 100, m % 100);
+}
 
 /* ---------- weather ---------- */
 static int degrees(float c) { return rnd(ui_fahrenheit ? c * 1.8f + 32 : c); }
@@ -391,17 +467,17 @@ static void slider(int id, int img, float y, float v, int kind)
 }
 static void controls(float p)
 {
-    static const char *const N[3] = { "Wi-Fi", "Bluetooth", "Sounds" };
+    static const char *const N[3] = { "Wi-Fi", 0, "Sounds" };
     float y = mix(-326, 8, p);
     glass(CTL, 8, y, 352, 320, 54, SMOKE);
     hit(8, y, 352, 320, H_NONE, 0);
     G.x = 6; G.y = rnd(y);
-    for (int i = 0; i < 3; i++) {
-        float x = 78 + i * 100, t = clampf(S.tog[i].x, 0, 1.1f), u = clampf(t, 0, 1), r = 36 + 3 * sinf(PI2 / 2 * u);
+    for (int i = 0; i < 3; i += 2) {
+        float x = 108 + i * 70, t = clampf(S.tog[i].x, 0, 1.1f), u = clampf(t, 0, 1), r = 36 + 3 * sinf(PI2 / 2 * u);
         rr(TB0 + i, x - r, 62 - r, r * 2, r * 2, r, WHITE, .14f + .78f * u);
         image(TI0 + i, IMG_WIFI_W + i * 2 + (t > .5f), x, 62, 1);
         text(TL0 + i, N[i], x, 118, F20_6, WHITE, .9f, 1);
-        hit(x - 48, 14, 96, 116, H_TOGGLE, i);
+        hit(x - 60, 14, 120, 116, H_TOGGLE, i);
     }
     slider(BR, IMG_SUN, 142, st.bri, H_BRIGHT);
     slider(VO, IMG_VOL, 214, st.vol, H_VOLUME);
@@ -415,12 +491,13 @@ static void controls(float p)
 static void home(void)
 {
     float p = clampf(S.sheet.x, 0, 1.2f);
-    int T[5] = { env.hour / 10, env.hour % 10, 10, env.min / 10, env.min % 10 }, w = 0;
+    int hour = st.twelve ? (env.hour + 11) % 12 + 1 : env.hour, first = st.twelve && hour < 10; // "9:41" without a zero in front
+    int T[5] = { hour / 10, hour % 10, 10, env.min / 10, env.min % 10 }, w = 0;
     char s[44];
-    for (int i = 0; i < 5; i++) w += A[FIRST_DIGIT + T[i]].w - 7;
+    for (int i = first; i < 5; i++) w += A[FIRST_DIGIT + T[i]].w - 7;
     float x = (SCR_W - w - 7) / 2.f;
     G.a = 1 - ramp(p, .05f, .32f); // gone before the icons fade in, which keeps the busiest frames light
-    for (int i = 0; i < 5; i++) { digit(DG0 + i, T[i], x, 8); x += A[FIRST_DIGIT + T[i]].w - 7; }
+    for (int i = first; i < 5; i++) { digit(DG0 + i, T[i], x, 8); x += A[FIRST_DIGIT + T[i]].w - 7; }
     snprintf(s, sizeof s, "%s, %d %s", DAY[weekday(env.year, env.month, env.day)], env.day, MON[env.month - 1]);
     text(DATE, s, SCR_W / 2, 182, F23_6, WHITE, .92f, 1);
     G.a = 1 - ramp(p, .2f, .6f);
@@ -447,10 +524,11 @@ static void home(void)
     hit(sx, sy, sw, sh, H_NONE, 0);
     G.cx0 = sx + 6; G.cy0 = sy + 4; G.cx1 = sx + sw - 6; G.cy1 = sy + sh - 4;
     for (int i = 0; i < napps(); i++) {
-        int row = slot[i] / 3;
-        float al = row ? ramp(p, .25f + row * .1f, .6f + row * .12f) : 1;
-        if (al <= 0) continue;
-        float ix = CX[slot[i] % 3], iy = icon_y(i, p) + (1 - al) * 26;
+        if (slot[i] == HIDDEN) continue;
+        int row = slot[i] / 3, late = MIN(row, 3);
+        float al = row ? ramp(p, .25f + late * .1f, .6f + late * .12f) : 1;
+        float ix = icon_x(i), iy = icon_y(i, p) + (1 - al) * 26;
+        if (al <= 0 || iy > SCR_H + 40 || iy < -60) continue;
         if (!(st.app == i && S.app.x > .02f)) app_icon(IC0 + i, i, ix, iy, icon_size(p) * S.press[i].x * (row ? mix(.8f, 1, al) : 1), al);
         text(IL0 + i, app_name(i), ix, iy + mix(56, 46, p), F20_6, WHITE, ramp(p, .55f, .95f) * al, 1);
         hit(ix - 54, iy - (p > .5f ? 38 : 46), 108, p > .5f ? 100 : 92, H_APP, i);
@@ -501,7 +579,7 @@ static void view_weather(void)
     snprintf(s, sizeof s, "H %d  L %d", degrees(w->high), degrees(w->low));
     text(V0 + 1, s, 290, 184, F21_5, WHITE, .85f, 1);
     text(V0 + 2, sky_name(w->code), 36, 194, F23_6, WHITE, 1, 0);
-    if (net.age_min >= 60 || net.weather_failed) snprintf(s, sizeof s, "%.18s, at %02d:%02d", place.name, net.weather_hour % 100, net.weather_min % 100);
+    if (net.age_min >= 60 || net.weather_failed) { char at[12]; clock_text(at, sizeof at, net.weather_hour, net.weather_min); snprintf(s, sizeof s, "%.18s, at %s", place.name, at); }
     else snprintf(s, sizeof s, "%s, \1%c", place.name, ui_fahrenheit ? 'F' : 'C');
     text(V0 + 3, s, 36, 223, F21_5, WHITE, .75f, 0);
     hit(24, 184, 220, 56, H_PLACE, 0);
@@ -512,7 +590,7 @@ static void view_weather(void)
         rr(V0 + 4 + i, x - 9, 366 - l, 18, l, 9, i == peak ? RGB(255, 196, 120) : RGB(120, 200, 255), .95f);
         snprintf(s, sizeof s, "%d\1", degrees(w->tenths[i] / 10.f));
         text(V0 + 10 + i, s, x + 2, 348 - l, F20_6, WHITE, 1, 1);
-        snprintf(s, sizeof s, "%02d", w->hour[i] % 100);
+        if (st.twelve) snprintf(s, sizeof s, "%d%s", (w->hour[i] + 11) % 12 + 1, w->hour[i] % 24 < 12 ? "am" : "pm"); else snprintf(s, sizeof s, "%02d", w->hour[i] % 100);
         text(V0 + 16 + i, s, x, 388, F20_5, WHITE, .7f, 1);
     }
 }
@@ -600,12 +678,13 @@ static void view_clock(void) // set the time and date
         rr(V0 + 2 + i, x - 50, 218, 100, 48, 24, WHITE, .16f);
         text(V0 + 4 + i, "+", x, 97, F30_7, WHITE, 1, 1);
         text(V0 + 6 + i, "-", x, 241, F30_7, WHITE, 1, 1);
-        snprintf(s, sizeof s, "%02d", i ? env.min : env.hour);
+        snprintf(s, sizeof s, i || !st.twelve ? "%02d" : "%d", i ? env.min : st.twelve ? (env.hour + 11) % 12 + 1 : env.hour);
         text(V0 + 8 + i, s, x, 171, F68_6, WHITE, 1, 1);
         hit(x - 64, 66, 128, 64, H_UP, i);
         hit(x - 64, 210, 128, 64, H_DN, i);
     }
     text(V0 + 10, ":", SCR_W / 2, 168, F68_6, WHITE, 1, 1);
+    if (st.twelve) text(V0 + 20, env.hour < 12 ? "AM" : "PM", SCR_W / 2, 97, F22_6, WHITE, .85f, 1);
     for (int i = 0; i < 3; i++) {
         float x = 28 + i * 108;
         char m[8];
@@ -886,19 +965,254 @@ static void view_towns(void)
     }
     text(V0 + 3, "Weather data by Open-Meteo.com", SCR_W / 2, 412, F20_5, WHITE, .6f, 1);
 }
+/* ---------- settings: pages that scroll ---------- */
+static struct { float at[PAGES], most; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px
+void (*ui_system)(int what);
+void (*ui_clear)(const char *id);
+static const int DIM[4] = { 15, 30, 60, 0 }, OFF[4] = { 60, 120, 300, 600 }, OFF_USB[4] = { 120, 600, 3600, 0 };
+static const uint32_t MINT = RGB(120, 240, 200), PEACH = RGB(255, 170, 120);
+static void turn_page(void) // going back finds the page where it was left
+{
+    int page = st.app == 8 ? st.page : -1;
+    if (page == sc.page) return;
+    if (sc.page >= 0) sc.at[sc.page] = S.scroll.x;
+    S.scroll.x = S.scroll.t = page >= 0 && sc.back ? sc.at[page] : 0;
+    S.scroll.v = 0; S.scroll.held = false;
+    sc.page = page; sc.back = false; sc.most = 0;
+}
+static void scroll_begin(void)
+{
+    G.cy0 = MAX(G.cy0, 70 + G.y);
+    G.y = rnd(G.y - S.scroll.x * 100);
+}
+static void scroll_end(float bottom) // of the last thing on the page, as if it were not scrolled
+{
+    sc.most = MAX(0, bottom - 416) / 100;
+    if (!S.scroll.held) S.scroll.t = clampf(S.scroll.t, 0, sc.most);
+    if (sc.most <= 0) return;
+    float all = bottom - 70, see = 346, h = MAX(24, see * see / all), y = 78 + (330 - h) * clampf(S.scroll.x / sc.most, 0, 1);
+    G.y += rnd(S.scroll.x * 100);
+    rr(V0 + 139, 357, y, 3, h, 1.5f, WHITE, .3f);
+}
+static bool seen(float y, float h) { return y + G.y < SCR_H && y + h + G.y > 60; }
+static void row(int id, float y, const char *label, const char *value, int kind, int i) // takes four ids. kind H_NONE: only tells something
+{
+    if (!seen(y, 52)) return;
+    rr(id, 16, y, 336, 52, 20, WHITE, kind ? .15f : .08f);
+    text(id + 1, label, 34, y + 26, F22_6, WHITE, 1, 0);
+    if (value) text(id + 2, value, kind ? 316 : 334, y + 26, F21_5, WHITE, .72f, 2);
+    if (!kind) return;
+    text(id + 3, ">", 336, y + 25, F21_6, WHITE, .45f, 2);
+    hit(10, y - 3, 348, 58, kind, i);
+}
+enum { SW_RAISE, SW_SOUND, SW_DAILY, SW_SPEED, SW_SHOW };
+static void toggle(int id, float y, const char *label, int which, bool on, int kind, int i) // takes four ids
+{
+    spring_t *s = &S.sw[which];
+    s->t = on;
+    if (!seen(y, 52)) { s->x = on; s->v = 0; return; }
+    float t = clampf(s->x, 0, 1);
+    rr(id, 16, y, 336, 52, 20, WHITE, .15f);
+    text(id + 1, label, 34, y + 26, F22_6, WHITE, 1, 0);
+    rr(id + 2, 280, y + 10, 58, 32, 16, RGB(rnd(mix(255, 120, t)), rnd(mix(255, 240, t)), rnd(mix(255, 200, t))), mix(.2f, .92f, t));
+    rr(id + 3, 284 + 26 * t, y + 14, 24, 24, 12, t > .5f ? INK : WHITE, 1);
+    hit(10, y - 3, 348, 58, kind, i);
+}
+static void choice(int id, float y, const char *label, const char *const *name, int n, int now, int kind) // takes 2 + 2n ids
+{
+    if (!seen(y, 96)) return;
+    float w = 320.f / n;
+    rr(id, 16, y, 336, 96, 24, WHITE, .15f);
+    text(id + 1, label, 34, y + 25, F22_6, WHITE, 1, 0);
+    for (int i = 0; i < n; i++) {
+        float x = 24 + i * w;
+        rr(id + 2 + i * 2, x + 2, y + 46, w - 4, 42, 18, WHITE, i == now ? .92f : .1f);
+        text(id + 3 + i * 2, name[i], x + w / 2, y + 67, F21_6, i == now ? INK : WHITE, 1, 1);
+        hit(x, y + 40, w, 56, kind, i);
+    }
+}
+static const char *volume_name(char *s, size_t n) { if (st.on >> 2 & 1) snprintf(s, n, "%d%%", rnd(st.vol * 100)); else snprintf(s, n, "Off"); return s; }
+static bool update_waits(void) { return net.update.release.version > env.version && net.update.state != UP_READY; }
+
 static void view_settings(void)
 {
-    text(V0 + 20, "Wallpaper", 30, 98, F23_6, WHITE, 1, 0);
+    char s[44];
+    scroll_begin();
     for (int i = 0; i < 3; i++) {
         float x = 28 + i * 106;
-        image(V0 + 21 + i, IMG_THUMB + i, x + 50, 178, 1);
-        if (st.wall == i) rr(V0 + 24, x + 36, 248, 28, 7, 3.5f, WHITE, 1);
-        hit(x, 114, 100, 150, H_WALL, i);
+        if (seen(80, 150)) image(V0 + 21 + i, IMG_THUMB + i, x + 50, 148, 1);
+        if (st.wall == i) rr(V0 + 24, x + 36, 218, 28, 7, 3.5f, WHITE, 1);
+        hit(x, 84, 100, 150, H_WALL, i);
     }
-    slider(SB, IMG_SUN, 276, st.bri, H_BRIGHT);
-    pill(V0 + 25, "Wi-Fi", 22, 360, 102, 50, false, H_WIFI, 0);
-    pill(V0 + 27, "Clock", 133, 360, 102, 50, false, H_CLOCK, 0);
-    pill(V0 + 29, "Card", 244, 360, 102, 50, false, H_CARD, 0);
+    if (seen(242, 62)) slider(SB, IMG_SUN, 242, st.bri, H_BRIGHT);
+    float y = 318;
+    if (net.state == NET_ON || net.state == NET_JOINING) plain_text(s, net.ssid, 17); else snprintf(s, sizeof s, "%s", net.state == NET_OFF ? "Off" : "Not connected");
+    row(V0 + 30, y, "Wi-Fi", s, H_WIFI, 0); y += 58;
+    if (update_waits()) { snprintf(s, sizeof s, "Version %d is out", net.update.release.version); row(V0 + 34, y, "Updates", s, H_PAGE, P_UPDATE); y += 58; } // moves up while there is news
+    row(V0 + 38, y, "Screen", ui_settings().raise ? "Raise to wake" : 0, H_PAGE, P_SCREEN); y += 58;
+    row(V0 + 42, y, "Sound", volume_name(s, sizeof s), H_PAGE, P_SOUND); y += 58;
+    clock_text(s, sizeof s, env.hour, env.min);
+    row(V0 + 46, y, "Date and time", s, H_PAGE, P_TIME); y += 58;
+    snprintf(s, sizeof s, "%d", napps());
+    row(V0 + 50, y, "Apps", s, H_PAGE, P_APPS); y += 58;
+    if (shelf.state == CARD_READY && shelf.size_mb >= 1000) snprintf(s, sizeof s, "%d GB", (shelf.size_mb + 500) / 1000); else snprintf(s, sizeof s, "%s", shelf.state == CARD_READY ? "In" : shelf.state == CARD_NONE ? "None" : "Can\2t be read");
+    row(V0 + 54, y, "Memory card", s, H_CARD, 0); y += 58;
+    if (!update_waits()) { row(V0 + 34, y, "Updates", net.update.state == UP_READY ? "Restarting" : 0, H_PAGE, P_UPDATE); y += 58; }
+    row(V0 + 58, y, "About", 0, H_PAGE, P_ABOUT); y += 58;
+    scroll_end(y);
+}
+static void view_screen(void)
+{
+    static const char *const D[4] = { "15 s", "30 s", "1 min", "Never" }, *const B[4] = { "1 min", "2 min", "5 min", "10 min" }, *const U[4] = { "2 min", "10 min", "1 hour", "Never" };
+    scroll_begin();
+    toggle(V0, 78, "Raise to wake", SW_RAISE, st.raise, H_RAISE, 0);
+    choice(V0 + 4, 138, "Dim after", D, 4, st.dim, H_DIM);
+    choice(V0 + 14, 242, "Turn off on battery after", B, 4, st.off, H_OFF);
+    choice(V0 + 24, 346, "Turn off on USB after", U, 4, st.off_usb, H_OFF_USB);
+    text(V0 + 34, "The time counts from the last touch.", SCR_W / 2, 464, F20_5, WHITE, .7f, 1);
+    scroll_end(482);
+}
+static void view_sound(void)
+{
+    toggle(V0, 84, "Sounds", SW_SOUND, st.on >> 2 & 1, H_TOGGLE, 2);
+    slider(V0 + 4, IMG_VOL, 156, st.vol, H_VOLUME);
+    pill(V0 + 7, "Play a test sound", 74, 248, 220, 52, st.on >> 2 & 1, H_TEST, 0);
+    if (!(st.on >> 2 & 1)) text(V0 + 9, "Turn sounds on to hear it.", SCR_W / 2, 326, F21_5, WHITE, .8f, 1);
+}
+static void view_time(void)
+{
+    static const char *const H[2] = { "24-hour", "12-hour" }, *const T[2] = { "\1C", "\1F" };
+    scroll_begin();
+    choice(V0, 78, "Clock", H, 2, st.twelve, H_TWELVE);
+    choice(V0 + 6, 182, "Temperature", T, 2, ui_fahrenheit, H_DEGREES);
+    row(V0 + 12, 286, "Time zone", zone_name(st.zone), H_PAGE, P_ZONE);
+    row(V0 + 16, 344, "Set the clock", 0, H_CLOCK, 0);
+    text(V0 + 20, st.zone ? "Daylight saving is included." : place.name[0] ? "It follows the weather\2s town." : "Automatic needs a weather town.", SCR_W / 2, 418, F20_5, WHITE, .7f, 1);
+    text(V0 + 21, "With Wi-Fi the clock sets itself.", SCR_W / 2, 442, F20_5, WHITE, .7f, 1);
+    scroll_end(462);
+}
+static void view_zone(void)
+{
+    scroll_begin();
+    for (int i = 0; i <= zone_count(); i++) {
+        int id = i ? zone_id(i - 1) : 0;
+        float y = 78 + i * 52;
+        if (!seen(y, 46)) continue;
+        rr(V0 + i * 2, 16, y, 336, 46, 20, WHITE, id == st.zone ? .92f : .15f);
+        text(V0 + i * 2 + 1, zone_name(id), 34, y + 23, F22_6, id == st.zone ? INK : WHITE, 1, 0);
+        hit(10, y - 3, 348, 52, H_ZONE, id);
+    }
+    scroll_end(78 + (zone_count() + 1) * 52);
+}
+static void view_apps(void)
+{
+    scroll_begin();
+    for (int k = 0; k < napps(); k++) {
+        int i = row_of[k];
+        float y = 78 + k * 58;
+        if (!seen(y, 52)) continue;
+        bool off = slot[i] == HIDDEN;
+        int id = V0 + k * 5;
+        rr(id, 16, y, 336, 52, 20, WHITE, off ? .06f : .15f);
+        app_icon(id + 1, i, 46, y + 26, 40, off ? .45f : 1);
+        text(id + 2, app_name(i), 78, y + 26, F22_6, WHITE, off ? .5f : 1, 0);
+        text(id + 3, off ? "Hidden" : slot[i] < 3 ? "Home" : "", 316, y + 26, F21_5, WHITE, .72f, 2);
+        text(id + 4, ">", 336, y + 25, F21_6, WHITE, .45f, 2);
+        hit(10, y - 3, 348, 58, H_ARRANGE, i);
+    }
+    scroll_end(78 + napps() * 58);
+}
+static void view_app(void) // one of them
+{
+    char s[44];
+    const int i = st.which;
+    if (i >= napps()) { text(V0, "It is no longer on the card.", SCR_W / 2, 200, F21_5, WHITE, .8f, 1); return; }
+    const bool off = slot[i] == HIDDEN, own = i < APPS;
+    scroll_begin();
+    app_icon(V0, i, 62, 116, 64, 1);
+    text(V0 + 1, app_name(i), 110, 102, F26_6, WHITE, 1, 0);
+    if (own) snprintf(s, sizeof s, "Part of the launcher"); else snprintf(s, sizeof s, "Version %u, %u KB", (unsigned)shelf.app[i - APPS].version, (unsigned)(shelf.app[i - APPS].size >> 10));
+    text(V0 + 2, s, 110, 132, F21_5, WHITE, .75f, 0);
+    float y = 166;
+    if (i != 8) { toggle(V0 + 3, y, "Show this app", SW_SHOW, !off, H_SHOW, 0); y += 64; }
+    if (!off) {
+        pill(V0 + 7, "Move up", 22, y, 156, 50, false, H_SHIFT, -1);
+        pill(V0 + 9, "Move down", 190, y, 156, 50, false, H_SHIFT, 1);
+        snprintf(s, sizeof s, slot[i] < 3 ? "Place %d of %d, on the home screen" : "Place %d of %d", slot[i] + 1, nshown);
+        text(V0 + 11, s, SCR_W / 2, y + 70, F20_5, WHITE, .75f, 1);
+        y += 94;
+    }
+    if (!own) { pill(V0 + 12, st.cleared ? "Cleared" : st.asked ? "Tap again to clear it" : "Clear its saved data", 64, y, 240, 50, st.asked && !st.cleared, H_CLEAR, 0); y += 58; }
+    scroll_end(y);
+}
+static void look_now(void) { net.update.state = UP_LOOKING; ask(CMD_LOOK, 0, 0); }
+static void view_update(void)
+{
+    const update_t *u = &net.update;
+    const release_t *r = &u->release;
+    const bool newer = r->version > env.version, weak = !env.usb && env.battery >= 0 && env.battery < 30;
+    char s[44];
+    snprintf(s, sizeof s, "This is version %d", env.version);
+    if (u->state == UP_LOADING || u->state == UP_READY) {
+        snprintf(s, sizeof s, u->state == UP_READY ? "Version %d is in" : "Installing version %d", r->version);
+        text(V0, s, SCR_W / 2, 132, F26_6, WHITE, 1, 1);
+        rr(V0 + 1, 44, 182, 280, 12, 6, WHITE, .2f);
+        rr(V0 + 2, 44, 182, MAX(12, 2.8f * u->percent), 12, 6, MINT, 1);
+        snprintf(s, sizeof s, "%d%%", u->percent);
+        text(V0 + 3, u->state == UP_READY ? "Restarting" : s, SCR_W / 2, 224, F22_6, WHITE, 1, 1);
+        text(V0 + 4, "This takes a few minutes.", SCR_W / 2, 268, F21_5, WHITE, .8f, 1);
+        text(V0 + 5, "The screen may stutter meanwhile.", SCR_W / 2, 296, F21_5, WHITE, .8f, 1);
+        if (u->state == UP_LOADING) pill(V0 + 6, "Stop", 124, 338, 120, 48, false, H_STOP, 0);
+        return;
+    }
+    scroll_begin();
+    text(V0, s, SCR_W / 2, 104, F26_6, WHITE, 1, 1);
+    const char *t = 0;
+    if (u->state == UP_LOOKING) t = "Looking for a newer one";
+    else if (u->state == UP_FAILED) t = u->why;
+    else if (net.state != NET_ON) t = "Looking for updates needs Wi-Fi.";
+    else if (newer) { snprintf(s, sizeof s, "Version %d is out", r->version); t = s; }
+    else if (u->state == UP_LATEST) t = "It is the newest there is.";
+    if (t) text(V0 + 1, t, SCR_W / 2, 138, F21_5, u->state == UP_FAILED ? PEACH : newer ? MINT : WHITE, .9f, 1);
+    float y = 164;
+    if (newer) for (int i = 0; i < NOTES; i++) if (r->note[i][0]) { text(V0 + 2 + i, r->note[i], SCR_W / 2, y + 10, F20_5, WHITE, .8f, 1); y += 27; }
+    y += 8;
+    if (net.state != NET_ON) { pill(V0 + 6, "Set up Wi-Fi", 94, y, 180, 50, true, H_WIFI, 0); y += 66; }
+    else if (newer && weak) { text(V0 + 8, "Plug it in or charge it to 30% first.", SCR_W / 2, y + 16, F20_5, PEACH, 1, 1); y += 44; }
+    else if (newer) { snprintf(s, sizeof s, u->state == UP_FAILED ? "Try again" : "Install version %d", r->version); pill(V0 + 6, s, 74, y, 220, 52, true, H_UPDATE, 0); y += 66; }
+    else if (u->state != UP_LOOKING) { pill(V0 + 6, "Look now", 104, y, 160, 50, true, H_CHECK, 0); y += 66; }
+    toggle(V0 + 10, y, "Look once a day", SW_DAILY, st.look, H_DAILY, 0); y += 62;
+    text(V0 + 14, "gerrylum/gerry-launcher, GitHub", SCR_W / 2, y + 12, F20_5, WHITE, .6f, 1);
+    scroll_end(y + 26);
+}
+static void view_about(void)
+{
+    char s[44];
+    scroll_begin();
+    snprintf(s, sizeof s, "Version %d", env.version);
+    row(V0, 78, "Launcher", s, H_NONE, 0);
+    if (env.battery < 0) snprintf(s, sizeof s, "None"); else snprintf(s, sizeof s, env.charging ? "%d%%, charging" : "%d%%", env.battery);
+    row(V0 + 4, 136, "Battery", s, H_NONE, 0);
+    if (shelf.state != CARD_READY) snprintf(s, sizeof s, "None");
+    else if (env.card_free < 0) snprintf(s, sizeof s, "%.1f GB", shelf.size_mb / 1000.);
+    else snprintf(s, sizeof s, "%.1f of %.1f GB free", env.card_free / 1000., shelf.size_mb / 1000.);
+    row(V0 + 8, 194, "Card", s, H_NONE, 0);
+    toggle(V0 + 12, 252, "Speed display", SW_SPEED, env.speed, H_SYSTEM, SYS_SPEED);
+    pill(V0 + 16, "Restart", 22, 318, 156, 50, false, H_SYSTEM, SYS_RESTART);
+    pill(V0 + 18, "Factory reset", 190, 318, 156, 50, false, H_PAGE, P_ERASE);
+    scroll_end(376);
+}
+static void view_erase(void)
+{
+    text(V0, "Forget everything?", SCR_W / 2, 116, F26_6, WHITE, 1, 1);
+    text(V0 + 1, "Wi-Fi and its password, the town,", SCR_W / 2, 162, F21_5, WHITE, .85f, 1);
+    text(V0 + 2, "all settings and what apps saved", SCR_W / 2, 190, F21_5, WHITE, .85f, 1);
+    text(V0 + 3, "are erased from the board.", SCR_W / 2, 218, F21_5, WHITE, .85f, 1);
+    text(V0 + 4, "The memory card stays as it is.", SCR_W / 2, 254, F21_5, WHITE, .85f, 1);
+    rr(V0 + 5, 64, 296, 240, 54, 27, RGB(232, 66, 50), 1);
+    text(V0 + 6, "Erase and restart", SCR_W / 2, 323, F22_6, WHITE, 1, 1);
+    hit(58, 290, 252, 66, H_SYSTEM, SYS_ERASE);
+    pill(V0 + 7, "Keep everything", 84, 366, 200, 46, false, H_BACK, 0);
 }
 static void view_card(void) // the memory card and what is on it
 {
@@ -907,29 +1221,28 @@ static void view_card(void) // the memory card and what is on it
         bool none = shelf.state == CARD_NONE;
         text(V0, none ? "No memory card" : "This card can\2t be read", SCR_W / 2, 160, F24_6, WHITE, 1, 1);
         text(V0 + 1, none ? "Push one in until it clicks." : "Format it as FAT32.", SCR_W / 2, 196, F21_5, WHITE, .8f, 1);
-    } else {
-        if (shelf.size_mb >= 1000) snprintf(s, sizeof s, "%d GB card, %d app%s", (shelf.size_mb + 500) / 1000, shelf.n + shelf.more, shelf.n + shelf.more == 1 ? "" : "s");
-        else snprintf(s, sizeof s, "%d MB card, %d app%s", shelf.size_mb, shelf.n + shelf.more, shelf.n + shelf.more == 1 ? "" : "s");
-        text(V0, s, 30, 98, F22_6, WHITE, 1, 0);
-        float y = 122;
-        for (int i = 0; i < shelf.n; i++, y += 50) {
-            const shelf_app_t *a = &shelf.app[i];
-            rr(V0 + 2 + i * 3, 16, y, 336, 44, 20, WHITE, .15f);
-            text(V0 + 3 + i * 3, a->name, 34, y + 22, F22_6, WHITE, 1, 0);
-            snprintf(s, sizeof s, "Version %u", (unsigned)a->version);
-            text(V0 + 4 + i * 3, s, 334, y + 22, F20_5, WHITE, .72f, 2);
-        }
-        for (int i = 0; i < shelf.nbad && y < 330; i++, y += 50) {
-            text(V0 + 20 + i * 2, shelf.bad[i].file, 30, y + 12, F20_6, RGB(255, 170, 120), 1, 0);
-            text(V0 + 21 + i * 2, shelf.bad[i].why, 30, y + 34, F20_5, WHITE, .8f, 0);
-        }
-        if (shelf.more && y < 340) { snprintf(s, sizeof s, "No room to show %d more", shelf.more); text(V0 + 30, s, 30, y + 14, F20_5, WHITE, .8f, 0); }
-        else if (!shelf.n && !shelf.nbad) {
-            text(V0 + 30, "Copy apps into a folder named", SCR_W / 2, 200, F21_5, WHITE, .8f, 1);
-            text(V0 + 31, "\"apps\" on this card.", SCR_W / 2, 228, F21_5, WHITE, .8f, 1);
-        }
+        pill(V0 + 70, "Look again", 94, 372, 180, 46, false, H_LOOK, 0);
+        return;
     }
-    pill(V0 + 40, "Look again", 94, 372, 180, 46, false, H_LOOK, 0);
+    scroll_begin();
+    int n = shelf.n + shelf.more;
+    if (shelf.size_mb >= 1000) snprintf(s, sizeof s, "%d GB card, %d app%s", (shelf.size_mb + 500) / 1000, n, n == 1 ? "" : "s");
+    else snprintf(s, sizeof s, "%d MB card, %d app%s", shelf.size_mb, n, n == 1 ? "" : "s");
+    text(V0, s, 30, 98, F22_6, WHITE, 1, 0);
+    float y = 122;
+    for (int i = 0; i < shelf.n; i++, y += 58) { snprintf(s, sizeof s, "Version %u", (unsigned)shelf.app[i].version); row(V0 + 2 + i * 4, y, shelf.app[i].name, s, H_NONE, 0); }
+    for (int i = 0; i < shelf.nbad; i++, y += 54) {
+        text(V0 + 56 + i * 2, shelf.bad[i].file, 30, y + 14, F20_6, PEACH, 1, 0);
+        text(V0 + 57 + i * 2, shelf.bad[i].why, 30, y + 37, F20_5, WHITE, .8f, 0);
+    }
+    if (shelf.more) { snprintf(s, sizeof s, "No room to show %d more", shelf.more); text(V0 + 66, s, 30, y + 14, F20_5, WHITE, .8f, 0); y += 34; }
+    if (!shelf.n && !shelf.nbad) {
+        text(V0 + 67, "Copy apps into a folder named", SCR_W / 2, 200, F21_5, WHITE, .8f, 1);
+        text(V0 + 68, "\"apps\" on this card.", SCR_W / 2, 228, F21_5, WHITE, .8f, 1);
+        y = 260;
+    }
+    pill(V0 + 70, "Look again", 94, y + 8, 180, 46, false, H_LOOK, 0);
+    scroll_end(y + 62);
 }
 static void page_view(void)
 {
@@ -940,9 +1253,23 @@ static void page_view(void)
     case P_KEYS: view_keys(); break;
     case P_TOWNS: view_towns(); break;
     case P_CARD: view_card(); break;
+    case P_SCREEN: view_screen(); break;
+    case P_SOUND: view_sound(); break;
+    case P_TIME: view_time(); break;
+    case P_ZONE: view_zone(); break;
+    case P_APPS: view_apps(); break;
+    case P_APP: view_app(); break;
+    case P_UPDATE: view_update(); break;
+    case P_ABOUT: view_about(); break;
+    case P_ERASE: view_erase(); break;
     }
 }
-static const char *page_name(void) { return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : "Password"; }
+static const char *page_name(void)
+{
+    static const char *const N[] = { "Screen", "Sound", "Date and time", "Time zone", "Apps", "App", "Updates", "About", "Reset" };
+    if (st.page >= P_SCREEN) return N[st.page - P_SCREEN];
+    return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : "Password";
+}
 static void open_wifi(void)
 {
     st.app = 8; st.page = P_WIFI; st.list_from = 0;
@@ -954,11 +1281,15 @@ static void go_back(void)
     case P_KEYS: st.page = kb.town ? st.app == 1 ? P_MAIN : P_NETWORK : P_WIFI; break;
     case P_TOWNS: open_keys(true); break;
     case P_NETWORK: open_wifi(); break;
+    case P_CLOCK: case P_ZONE: st.page = P_TIME; break;
+    case P_APP: st.page = P_APPS; break;
+    case P_ERASE: st.page = P_ABOUT; break;
     default: st.page = P_MAIN;
     }
+    sc.back = true;
 }
 
-enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_OWN };
+enum { M_NONE = 1, M_DRAG, M_HOME, M_BACK, M_CTL, M_SHEET, M_CARD, M_OWN, M_SLIDE, M_SCROLL };
 static struct { bool down, longp; float x, y, x0, y0, gx, gy, s0, path; double t0; int mode, n, icon; hit_t hot; bool hit; spring_t *s; struct { float x, y; double t; } h[12]; } F;
 
 /* ---------- apps from the memory card ---------- */
@@ -1107,7 +1438,7 @@ void ui_shelf(const shelf_t *s)
     shelf = *s;
     for (int i = 0; i < shelf.n; i++) {
         const uint8_t *p = shelf.app[i].icon;
-        for (int k = 0; k < ICON_SIZES; k++) { int w = 40 + k * 2; A[FIRST_ICON + i * ICON_SIZES + k] = (asset_t){ w, w, (const uint16_t *)p, p + w * w * 2, 0, 0 }; p += w * w * 3; }
+        for (int k = 0; k < 3; k++) { int w = (int[]){ 78, 74, 64 }[k]; A[FIRST_ICON + i * 3 + k] = (asset_t){ w, w, (const uint16_t *)p, p + w * w * 2, 0, 0 }; p += w * w * 3; }
     }
     place_apps();
     redraw_all = true;
@@ -1175,10 +1506,10 @@ static void app_view(void)
     static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings };
     if (st.app < 0) return;
     float p = S.app.x;
+    char s[12];
     if (p <= .004f && S.app.t == 0 && !S.app.held) { st.app = -1; st.page = P_MAIN; return; }
-    float e = clampf(p, 0, 1), ix = CX[slot[st.app] % 3], iy = icon_y(st.app, clampf(S.sheet.x, 0, 1)), z = icon_size(S.sheet.x);
+    float e = clampf(p, 0, 1), ix = icon_x(st.app), iy = icon_y(st.app, clampf(S.sheet.x, 0, 1)), z = icon_size(S.sheet.x);
     float x = mix(ix - z / 2, 0, e), y = mix(iy - z / 2, 0, e), w = mix(z, SCR_W, e), h = mix(z, SCR_H, e), k = ramp(e, 0, .9f);
-    char s[8];
     if (plain(st.app)) { own_app(e, x, y, w, h, ix, iy, z); return; }
     glass(APPV, x, y, w, h, 24 + rnd(e * 8) * 4, app_tint(st.app));
     run.panel = (rect_t){ rnd(x), rnd(y), rnd(x + w), rnd(y + h) };
@@ -1189,7 +1520,7 @@ static void app_view(void)
     G.y = (1 - e) * 70;
     G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3;
     text(APPN, st.page ? page_name() : app_name(st.app), 84, 44, F24_6, WHITE, 1, 0);
-    snprintf(s, sizeof s, "%02d:%02d", env.hour % 100, env.min % 100);
+    clock_text(s, sizeof s, env.hour, env.min);
     if (!st.page) text(APPT, s, 334, 44, F22_6, WHITE, .85f, 2);
     else if (st.page != P_CLOCK) {
         rr(BACK, 256, 24, 92, 40, 20, WHITE, .16f);
@@ -1212,6 +1543,12 @@ static void velocity(float *vx, float *vy)
     *vy = (F.h[b].y - F.h[a].y) / dt;
 }
 static void grab(spring_t *s) { s->held = true; s->v = 0; F.s = s; F.s0 = s->x; }
+static bool stop_glide(spring_t *s) // a finger holds what still moves
+{
+    if (fabsf(s->x - s->t) < .02f) return false;
+    s->t = s->x; s->v = 0;
+    return true;
+}
 static void press_none(void) { for (int i = 0; i < MAX_APPS; i++) S.press[i].t = 1; }
 static void start_spread(int wall, float x, float y)
 {
@@ -1253,7 +1590,7 @@ static void tap(const hit_t *h)
     case H_REC: st.rec = !st.rec; break;
     case H_WALL: if (st.wall != h->i) start_spread(h->i, F.x, F.y); break;
     case H_CLOCK: st.page = P_CLOCK; break;
-    case H_DONE: st.page = P_MAIN; break;
+    case H_DONE: go_back(); break;
     case H_BACK: go_back(); break;
     case H_WIFI: open_wifi(); break;
     case H_SCAN: net.scanning = true; st.list_from = 0; ask(CMD_SCAN, 0, 0); break;
@@ -1274,12 +1611,38 @@ static void tap(const hit_t *h)
     case H_PLACE: open_keys(true); break;
     case H_TOWN:
         if (h->i >= net.ntowns) break;
-        place = net.town[h->i]; ui_fahrenheit = place.fahrenheit;
+        if (!place.name[0]) ui_fahrenheit = net.town[h->i].fahrenheit; // later the choice stays as it is
+        place = net.town[h->i];
         net.has_weather = net.weather_failed = false;
         st.app = 1; st.page = P_MAIN;
         ask(CMD_WEATHER, 0, 0);
         break;
     case H_CARD: st.page = P_CARD; break;
+    case H_PAGE: st.page = h->i; if (h->i == P_UPDATE && net.update.state == UP_NONE && net.state == NET_ON) look_now(); break;
+    case H_DIM: st.dim = h->i; break;
+    case H_OFF: st.off = h->i; break;
+    case H_OFF_USB: st.off_usb = h->i; break;
+    case H_RAISE: st.raise = !st.raise; break;
+    case H_TWELVE: st.twelve = h->i; break;
+    case H_DEGREES: ui_fahrenheit = h->i; break;
+    case H_ZONE: st.zone = h->i; go_back(); break;
+    case H_TEST: own_knock(&(knock_t){ .speed = 14, .pitch = 1 }); own_knock(&(knock_t){ .speed = 11, .after = .18f, .pitch = 1.3f, .dice = true }); own_knock(&(knock_t){ .speed = 6, .after = .32f, .pitch = 1 }); break;
+    case H_ARRANGE: if (h->i < napps()) { st.which = h->i; st.page = P_APP; st.asked = 0; st.cleared = false; } break;
+    case H_SHOW: { int k = known(app_id(st.which)); if (st.which < napps() && k >= 0) { order.app[k].hidden = !order.app[k].hidden; place_apps(); } break; }
+    case H_SHIFT: if (st.which < napps()) shift_app(st.which, h->i); break;
+    case H_CLEAR:
+        if (st.which < APPS || st.which >= napps() || st.cleared) break;
+        if (!st.asked) { st.asked = st.now; break; }
+        if (run.app == st.which) own_drop();
+        if (!strcmp(keep.id, app_id(st.which))) keep.dirty = false;
+        if (ui_clear) ui_clear(app_id(st.which));
+        st.cleared = true;
+        break;
+    case H_CHECK: look_now(); break;
+    case H_UPDATE: net.update.state = UP_LOADING; net.update.percent = 0; ask(CMD_UPDATE, 0, 0); break;
+    case H_STOP: ask(CMD_STOP, 0, 0); break;
+    case H_DAILY: st.look = !st.look; break;
+    case H_SYSTEM: if (ui_system) ui_system(h->i); break;
     case H_LOOK: if (ui_card_look) ui_card_look(); break;
     case H_OWN: case H_OWN_DRAG: if (own_runs() && run.a->tap) run.a->tap(h->i); break;
     case H_UNIT: ui_fahrenheit = !ui_fahrenheit; break;
@@ -1303,6 +1666,7 @@ void ui_down(float x, float y, double t)
         const hit_t *h = &hits_[i];
         if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) { F.hot = *h; F.hit = true; break; }
     }
+    if (st.app >= 0 ? stop_glide(&S.scroll) : S.sheet.t > .5f && stop_glide(&S.slide)) { F.longp = true; F.hit = false; } // and touches nothing
     if (F.hit && F.hot.kind == H_APP) { F.icon = F.hot.i; S.press[F.icon].t = .86f; }
     if (F.hit && F.hot.kind == H_KEY) keys_down(F.hot.i, x, y, t);
     if (!F.hit || !quiet(F.hot.kind)) S.lens.t = 1;
@@ -1328,8 +1692,10 @@ void ui_move(float x, float y, double t)
         bool v = fabsf(dy) > fabsf(dx);
         F.mode = M_NONE;
         if (F.hit && is_drag(F.hot.kind) && !v) { F.mode = M_DRAG; drag(&F.hot, x); return; } // sideways moves the slider, up or down still swipes
-        if (st.app >= 0) { if (v ? dy < 0 && F.y0 > 300 : dx > 0 && F.x0 < 56) { F.mode = v ? M_HOME : M_BACK; grab(&S.app); } }
+        if (st.app == 8 && v && sc.most > 0 && F.y0 < 404) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
+        else if (st.app >= 0) { if (v ? dy < 0 && F.y0 > 300 : dx > 0 && F.x0 < 56) { F.mode = v ? M_HOME : M_BACK; grab(&S.app); } }
         else if (S.ctl.t > .5f) { if (v && dy < 0) { F.mode = M_CTL; grab(&S.ctl); } }
+        else if (S.sheet.t > .5f && v && slide_most() > 0 && (dy < 0 || S.slide.x > .02f)) { F.mode = M_SLIDE; grab(&S.slide); S.lens.t = 0; }
         else if (S.sheet.t > .5f) { if (v && dy > 0) { F.mode = M_SHEET; grab(&S.sheet); } }
         else if (v) { F.mode = dy < 0 ? M_SHEET : M_CTL; grab(dy < 0 ? &S.sheet : &S.ctl); }
         else { F.mode = M_CARD; grab(&S.card); }
@@ -1341,6 +1707,7 @@ void ui_move(float x, float y, double t)
     case M_SHEET: F.s->x = rub(F.s0 - ey / 316); break;
     case M_CTL: F.s->x = rub(F.s0 + ey / 320); break;
     case M_CARD: v = F.s0 - ex / 352; F.s->x = v < 0 ? v * .3f : v > 3 ? 3 + (v - 3) * .3f : v; break;
+    case M_SLIDE: case M_SCROLL: { float most = F.mode == M_SLIDE ? slide_most() : sc.most; v = F.s0 - ey / 100; F.s->x = v < 0 ? v * .3f : v > most ? most + (v - most) * .3f : v; break; }
     case M_HOME: F.s->x = clampf(F.s0 + ey / 380, .12f, 1); break;
     case M_BACK: F.s->x = clampf(F.s0 - ex / 420, .12f, 1); break;
     }
@@ -1367,6 +1734,7 @@ void ui_up(void)
     case M_SHEET: s->v = -vy / 316; s->t = s->x + s->v * .18f > .5f; break;
     case M_CTL: s->v = vy / 320; s->t = s->x + s->v * .18f > .5f; break;
     case M_CARD: s->v = -vx / 352; { float o = rnd(F.s0); s->t = clampf(rnd(s->x + s->v * .16f), MAX(0, o - 1), MIN(3, o + 1)); } break;
+    case M_SLIDE: case M_SCROLL: s->v = -vy / 100; s->t = clampf(s->x + s->v * .28f, 0, F.mode == M_SLIDE ? slide_most() : sc.most); break;
     case M_HOME: s->v = vy / 380; s->t = s->x + s->v * .2f < .72f ? 0 : 1; break;
     case M_BACK: s->v = -vx / 420; s->t = s->x + s->v * .2f < .78f ? 0 : 1; break;
     }
@@ -1409,7 +1777,7 @@ static void add_rim(const op_t *a, const op_t *b) // the inside of moving glass 
 }
 static void find_changes(void)
 {
-    static uint8_t at[256];
+    static uint8_t at[MAX_IDS];
     const item_t *old = list[!cur], *now = list[cur];
     memset(at, 0, sizeof at);
     for (int i = 0; i < count[!cur]; i++) at[old[i].id] = i + 1;
@@ -1513,6 +1881,9 @@ const frame_t *ui_frame(float dt, double ms)
     glass_light(&scene, light_x, light_y);
     if (st.play) { st.song_dt += dt; if (st.song_dt >= 1) { st.song = fmodf(st.song + floorf(st.song_dt), 212); st.song_dt = fmodf(st.song_dt, 1); } }
 
+    turn_page();
+    if (S.sheet.t < .5f) S.slide.t = 0; else if (!S.slide.held) S.slide.t = MIN(S.slide.t, slide_most());
+
     cur = !cur;
     count[cur] = nhits = 0;
     if (ntext > MAX_TEXT * 3 / 4 || text_used > TEXT_BYTES * 3 / 4) { ntext = text_used = 0; text_serial++; }
@@ -1609,12 +1980,16 @@ bool ui_init(const void *assets, const void *letters, void *(*alloc)(size_t))
 void ui_load(const settings_t *s)
 {
     st.on = s->wifi | s->bt << 1 | s->bell << 2; st.lamps = s->lamps; st.bri = s->brightness / 100.f; st.vol = s->volume / 100.f;
+    st.dim = MIN(s->dim, 3); st.off = MIN(s->off, 3); st.off_usb = MIN(s->off_usb, 3); st.raise = s->raise; st.twelve = s->twelve; st.zone = s->zone; st.look = s->look;
     springs_init();
     if (s->wall < 3 && s->wall != st.wall) take_wall(s->wall);
 }
 settings_t ui_settings(void)
 {
-    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), { 0 } };
+    return (settings_t){ st.wall, st.on & 1, st.on >> 1 & 1, st.on >> 2 & 1, st.lamps, rnd(st.bri * 100), rnd(st.vol * 100), { 0 }, st.dim, st.off, st.off_usb, st.raise, st.twelve, st.zone, st.look };
 }
+int ui_dim_after(void) { return DIM[st.dim]; }
+int ui_off_after(bool usb) { return usb ? OFF_USB[st.off_usb] : OFF[st.off]; }
 void ui_keys(bool town) { open_keys(town); } // for the PC test
 void ui_open(int app) { if (app >= APPS) own_open(app); st.page = P_MAIN; st.app = app; S.app.t = 1; S.app.x = MAX(S.app.x, 0); } // for tests
+void ui_page(int page) { ui_open(8); st.page = page; st.which = 8; } // for tests
