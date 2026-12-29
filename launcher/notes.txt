@@ -1,2 +1,3 @@
-The Assistant hears you at full speed
-It recorded you at half speed before
+New Timer: four at once, with names
+The alarm wakes the screen and rings
+A stopwatch with laps

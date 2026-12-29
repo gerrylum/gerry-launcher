@@ -1,0 +1,151 @@
+# Timers, stopwatch and alarm. I: seconds and name of a timer that starts. X: so many seconds pass. J: frames of shaking. B: the button
+F 100
+T 2
+F 90
+P timer_set
+D 184 200
+M 184 150 200
+F 2
+P timer_wheel
+U
+F 90
+P timer_turned
+D 143 272
+U
+F 60
+D 184 321
+U
+F 40
+P timer_names
+D 270 100
+U
+F 60
+P timer_named
+D 184 380
+U
+F 200
+P timer_one
+D 184 380
+U
+F 20
+P timer_minute
+D 298 380
+U
+F 20
+P timer_paused
+D 298 380
+U
+F 20
+D 328 143
+U
+F 60
+P timer_second
+D 57 272
+U
+F 60
+D 250 380
+U
+F 40
+D 38 143
+U
+F 60
+I 754 Pasta
+I 5400 Oven
+F 30
+D 38 143
+U
+F 60
+P timer_list
+D 324 200
+U
+F 20
+P timer_list_paused
+D 184 430
+M 184 170 200
+U
+F 90
+P timer_home
+X 352
+F 60
+P alarm_home
+D 60 380
+U
+F 60
+P alarm_later
+X 62
+F 40
+P alarm_again
+J 60
+F 30
+P alarm_shaken
+D 260 182
+U
+F 90
+P timer_from_home
+X 500
+F 60
+D 180 60
+U
+F 60
+P alarm_silent
+B
+F 60
+D 270 90
+U
+F 60
+P watch
+D 250 380
+U
+F 500
+P watch_runs
+D 78 380
+U
+F 400
+P watch_lap
+D 78 380
+U
+F 300
+D 78 380
+U
+F 330
+D 78 380
+U
+F 350
+D 78 380
+U
+F 200
+P watch_laps
+D 184 320
+M 184 240 200
+U
+F 60
+P watch_scrolled
+D 250 380
+U
+F 30
+P watch_stopped
+X 3700
+F 60
+B
+F 60
+D 250 380
+U
+X 4000
+F 60
+P watch_hours
+D 250 380
+U
+F 20
+D 78 380
+U
+F 60
+P watch_reset
+T 10
+F 90
+I 2 Dice
+F 130
+P alarm_dice
+D 250 380
+U
+F 90
+P after_dice

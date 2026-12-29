@@ -18,9 +18,10 @@ typedef struct {
     char name[VERSION_NAME];         // and what people see
     bool usb, speed;                 // plugged in; the speed display is on
     int card_free;                   // MB on the memory card, -1 if not known
+    int sec;                         // of the clock
 } env_t;
 typedef struct { uint8_t wall, wifi, bt, bell, lamps, brightness, volume; uint8_t old_dice[6];
-    uint8_t dim, off, off_usb, raise, twelve, zone, look; } settings_t; // what is worth remembering. Only add at the end. bt: no longer used. old_dice: from when the dice were part of the launcher
+    uint8_t dim, off, off_usb, raise, twelve, zone, look, timer[3]; } settings_t; // what is worth remembering. Only add at the end. bt: no longer used. old_dice: from when the dice were part of the launcher
 #define MAX_KNOWN 32
 typedef struct { struct { char id[13]; uint8_t hidden; } app[MAX_KNOWN]; } order_t; // the apps in the order of the sheet, also those of a card that is not in. The launcher's own are "#0" to "#9"
 
@@ -50,6 +51,8 @@ bool ui_wants_motion(void);         // an app follows the board: call ui_motion 
 bool ui_motion(float gx, float gy, float gz, float dt); // the board's own movement in g, without gravity. True while it does something
 // Advance by dt seconds and return what to draw. nrects is 0 when nothing changed.
 const frame_t *ui_frame(float dt, double ms);
+bool ui_ringing(double ms);          // a timer ran out and its alarm sounds. Also has to be asked while the screen is off
+int ui_chime(void);                  // since the last call: 1 for another round of the alarm, -1 to silence it, 0 for nothing
 void ui_redraw(void);
 bool ui_touched(void);             // a finger is down
 bool ui_busy(void);                // something is moving or a finger is down

@@ -71,12 +71,7 @@ U
 F 90
 T 2
 F 90
-S timer
-D 184 216
-F 4
-U
-F 130
-S timer_on
+F 134
 D 10 200
 M 200 205 200
 U

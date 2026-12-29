@@ -129,7 +129,7 @@ static void player(void *arg)
             if (on && !was) skip = SOUND_HZ / 10; // until the filters and the amplifier have settled
             was = on;
             if (on) { listen(&skip); last = esp_timer_get_time(); }
-            while (xQueueReceive(knocks, &k, 0)) { last = esp_timer_get_time(); sound_knock(&k); }
+            while (xQueueReceive(knocks, &k, 0)) { last = esp_timer_get_time(); if (k.pitch > 0) sound_knock(&k); else sound_chime(k.pitch == 0); }
             if (sound_mix(out, BLOCK, volume)) last = esp_timer_get_time();
             if (speech(out)) last = esp_timer_get_time();
             size_t w;
@@ -167,6 +167,7 @@ void speaker_init(void *(*alloc)(size_t))
 }
 void speaker_volume(float v) { volume = v; }
 void speaker_knock(const knock_t *k) { if (knocks && volume > 0) xQueueSend(knocks, k, 0); }
+void speaker_chime(bool on) { speaker_knock(&(knock_t){ .pitch = on ? 0 : -1 }); }
 void speaker_wake(void) { speaker_knock(&(knock_t){ .pitch = 1 }); } // too soft to hear
 static void start(void) { xQueueSend(knocks, &(knock_t){ .pitch = 1 }, 0); }
 
