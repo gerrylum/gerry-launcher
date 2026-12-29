@@ -25,4 +25,7 @@ enum { HEARD_NOTHING, HEARD_HELLO, HEARD_QUESTION, HEARD_START, HEARD_SENTENCE, 
 int talk_message(const char *json, char *text, size_t size); // text: the session, the question or the sentence
 bool talk_place(const char *json, char *url, size_t nurl, char *token, size_t ntoken); // where to connect to
 typedef struct { float gain, peak; } louder_t;  // starts as { 1, 0 }
+typedef struct { float lowest, before; int n, voiced, quiet; } ear_t; // starts as zeros
+enum { EAR_VOICE, EAR_PAUSE, EAR_LONG_PAUSE, EAR_DONE };
+int talk_ear(ear_t *e, const short *s, int n);  // one frame of 60 ms, before it is made louder: is somebody speaking, and was that all?
 void talk_louder(louder_t *l, short *s, int n); // brings a quiet voice up to a level that servers understand

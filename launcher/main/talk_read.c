@@ -2,6 +2,7 @@
 #include "talk.h"
 #include "json.h"
 #include "online.h"
+#include <math.h>
 #include <string.h>
 
 static void no_pictures(char *s) // the font has no emoji, and a row of question marks would be worse than nothing
@@ -59,4 +60,18 @@ void talk_louder(louder_t *l, short *s, int n)
         for (int i = 0; i < m; i++) { float v = s[at + i] * (from + (to - from) * i / m); s[at + i] = v > 32767 ? 32767 : v < -32767 ? -32767 : (short)v; }
         l->gain = to;
     }
+}
+int talk_ear(ear_t *e, const short *s, int n)
+{
+    float sum = 0;
+    for (int i = 0; i < n; i++) sum += (float)s[i] * s[i];
+    const float v = sqrtf(sum / n) + 1;
+    if (!e->n) e->lowest = e->before = v;
+    if (++e->n % 40 == 0) { e->before = e->lowest; e->lowest = v; } // the quietest moment of the last seconds is the room
+    if (v < e->lowest) e->lowest = v;
+    const float room = e->lowest < e->before ? e->lowest : e->before;
+    if (v > 2.5f * room && v > 6) { if (e->voiced < 4) e->voiced++; e->quiet = 0; return EAR_VOICE; }
+    e->quiet++;
+    if (e->voiced < 4 && e->quiet > 10) e->voiced = 0; // it was only a knock
+    return e->voiced >= 4 && e->quiet >= 20 ? EAR_DONE : e->quiet > 8 ? EAR_LONG_PAUSE : EAR_PAUSE;
 }

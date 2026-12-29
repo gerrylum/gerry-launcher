@@ -1,3 +1,2 @@
-The Assistant hears quiet voices
-It no longer takes silence for speech
-Play back what it heard
+Pauses in a question are fine now
+Fixes "There was no answer"
