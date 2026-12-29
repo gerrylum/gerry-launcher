@@ -248,6 +248,8 @@ static void assistant_start(void)
 static void assistant(void) // passes news both ways
 {
     talk_read(&talk);
+    wish_t w;
+    if (talk_wish(&w)) { char how[WISH_ANSWER]; ui_wish(&w, how, sizeof how); talk_granted(w.turn, how); }
     if (!strcmp(ui_server, kept_server) || ui_busy()) return;
     strcpy(kept_server, ui_server);
     talk_server(ui_server);
