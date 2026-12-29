@@ -194,7 +194,7 @@ static void install(void)
     size_t got = 0;
     int64_t t0 = esp_timer_get_time();
     for (int tries = 0; !why && got < r.size && tries < 4; tries++) { // after a break it continues where it was
-        snprintf(url, sizeof url, RELEASES "/download/v%d/glass-launcher-%d-update.bin", r.version, r.version);
+        snprintf(url, sizeof url, RELEASES "/download/v%s/glass-launcher-%s-update.bin", r.name, r.name);
         esp_http_client_handle_t h = page(url);
         int status = 0, n;
         int64_t size = 0;

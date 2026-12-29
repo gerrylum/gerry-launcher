@@ -27,7 +27,7 @@ enum { OWN_FONTS = 12, MAX_APPS = APPS + MAX_SHELF }; // apps from APPS on are o
 _Static_assert(FONTS == FONT_104_6 + 1 && F104_6 == FONT_104_6 && F50_6 == FONT_50_6 && F20_5 == FONT_20_5, "the names in app.h");
 #define TEXT_BYTES (320 * 1024)
 
-env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "", 0, false, false, -1 };
+env_t env = { 2026, 1, 1, 0, 0, 0, -1, false, { 0, 0 }, { 0, 0 }, "", 0, "", false, false, -1 };
 EXT_RAM_BSS_ATTR net_t net;
 town_t place;
 bool ui_fahrenheit;
@@ -1048,7 +1048,7 @@ static void view_settings(void)
     float y = 318;
     if (net.state == NET_ON || net.state == NET_JOINING) plain_text(s, net.ssid, 17); else snprintf(s, sizeof s, "%s", net.state == NET_OFF ? "Off" : "Not connected");
     row(V0 + 30, y, "Wi-Fi", s, H_WIFI, 0); y += 58;
-    if (update_waits()) { snprintf(s, sizeof s, "Version %d is out", net.update.release.version); row(V0 + 34, y, "Updates", s, H_PAGE, P_UPDATE); y += 58; } // moves up while there is news
+    if (update_waits()) { snprintf(s, sizeof s, "Version %s is out", net.update.release.name); row(V0 + 34, y, "Updates", s, H_PAGE, P_UPDATE); y += 58; } // moves up while there is news
     row(V0 + 38, y, "Screen", ui_settings().raise ? "Raise to wake" : 0, H_PAGE, P_SCREEN); y += 58;
     row(V0 + 42, y, "Sound", volume_name(s, sizeof s), H_PAGE, P_SOUND); y += 58;
     clock_text(s, sizeof s, env.hour, env.min);
@@ -1152,9 +1152,9 @@ static void view_update(void)
     const release_t *r = &u->release;
     const bool newer = r->version > env.version, weak = !env.usb && env.battery >= 0 && env.battery < 30;
     char s[44];
-    snprintf(s, sizeof s, "This is version %d", env.version);
+    snprintf(s, sizeof s, "This is version %s", env.name);
     if (u->state == UP_LOADING || u->state == UP_READY) {
-        snprintf(s, sizeof s, u->state == UP_READY ? "Version %d is in" : "Installing version %d", r->version);
+        snprintf(s, sizeof s, u->state == UP_READY ? "Version %s is in" : "Installing version %s", r->name);
         text(V0, s, SCR_W / 2, 132, F26_6, WHITE, 1, 1);
         rr(V0 + 1, 44, 182, 280, 12, 6, WHITE, .2f);
         rr(V0 + 2, 44, 182, MAX(12, 2.8f * u->percent), 12, 6, MINT, 1);
@@ -1171,7 +1171,7 @@ static void view_update(void)
     if (u->state == UP_LOOKING) t = "Looking for a newer one";
     else if (u->state == UP_FAILED) t = u->why;
     else if (net.state != NET_ON) t = "Looking for updates needs Wi-Fi.";
-    else if (newer) { snprintf(s, sizeof s, "Version %d is out", r->version); t = s; }
+    else if (newer) { snprintf(s, sizeof s, "Version %s is out", r->name); t = s; }
     else if (u->state == UP_LATEST) t = "It is the newest there is.";
     if (t) text(V0 + 1, t, SCR_W / 2, 138, F21_5, u->state == UP_FAILED ? PEACH : newer ? MINT : WHITE, .9f, 1);
     float y = 164;
@@ -1179,7 +1179,7 @@ static void view_update(void)
     y += 8;
     if (net.state != NET_ON) { pill(V0 + 6, "Set up Wi-Fi", 94, y, 180, 50, true, H_WIFI, 0); y += 66; }
     else if (newer && weak) { text(V0 + 8, "Plug it in or charge it to 30% first.", SCR_W / 2, y + 16, F20_5, PEACH, 1, 1); y += 44; }
-    else if (newer) { snprintf(s, sizeof s, u->state == UP_FAILED ? "Try again" : "Install version %d", r->version); pill(V0 + 6, s, 74, y, 220, 52, true, H_UPDATE, 0); y += 66; }
+    else if (newer) { snprintf(s, sizeof s, u->state == UP_FAILED ? "Try again" : "Install version %s", r->name); pill(V0 + 6, s, 74, y, 220, 52, true, H_UPDATE, 0); y += 66; }
     else if (u->state != UP_LOOKING) { pill(V0 + 6, "Look now", 104, y, 160, 50, true, H_CHECK, 0); y += 66; }
     toggle(V0 + 10, y, "Look once a day", SW_DAILY, st.look, H_DAILY, 0); y += 62;
     text(V0 + 14, "gerrylum/gerry-launcher, GitHub", SCR_W / 2, y + 12, F20_5, WHITE, .6f, 1);
@@ -1189,7 +1189,7 @@ static void view_about(void)
 {
     char s[44];
     scroll_begin();
-    snprintf(s, sizeof s, "Version %d", env.version);
+    snprintf(s, sizeof s, "Version %s", env.name);
     row(V0, 78, "Launcher", s, H_NONE, 0);
     if (env.battery < 0) snprintf(s, sizeof s, "None"); else snprintf(s, sizeof s, env.charging ? "%d%%, charging" : "%d%%", env.battery);
     row(V0 + 4, 136, "Battery", s, H_NONE, 0);

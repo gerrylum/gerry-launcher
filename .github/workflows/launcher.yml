@@ -1,4 +1,4 @@
-# Builds the launcher. On main it also publishes a release if version.txt has a number that has none yet:
+# Builds the launcher. On main it also publishes a release if version.txt has a version that has none yet:
 # that release is what boards find when they look for updates.
 name: launcher
 on:
@@ -52,4 +52,12 @@ jobs:
         run: |
           v=$(tr -d '[:space:]' < launcher/version.txt)
           if gh release view "v$v" > /dev/null 2>&1; then echo "Version $v is out already."; exit 0; fi
+          # Boards compare build numbers, so a new version needs a higher one than the release before
+          n=$(tr -d '[:space:]' < launcher/build.txt)
+          last=$(gh release download --pattern launcher.txt --output - | sed -n 's/^version //p')
+          if [ "$n" -le "${last:-0}" ]; then echo "::error::build.txt says $n, but the last release has $last"; exit 1; fi
+          if [ "$n" = 9 ]; then # launcher 8 looks for the next one under its build number
+            mkdir bridge && cp "out/glass-launcher-$v-update.bin" bridge/glass-launcher-9-update.bin
+            gh release view v9 > /dev/null 2>&1 || gh release create v9 bridge/* --target "$GITHUB_SHA" --prerelease --title "Launcher $v for boards with launcher 8" --notes "The same file as in v$v, where launcher 8 looks for it."
+          fi
           gh release create "v$v" out/* --target "$GITHUB_SHA" --title "Launcher $v" --notes-file launcher/notes.txt --latest

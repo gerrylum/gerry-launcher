@@ -13,7 +13,8 @@ typedef struct {
     float tilt[2];                   // 1 is 30 degrees; right side down and bottom edge down are positive
     float light[2];                  // the same, but held still while something moves
     char note[32];                   // small line at the top, for the speed display
-    int version;                     // of the launcher
+    int version;                     // of the launcher: the build number
+    char name[VERSION_NAME];         // and what people see
     bool usb, speed;                 // plugged in; the speed display is on
     int card_free;                   // MB on the memory card, -1 if not known
 } env_t;
