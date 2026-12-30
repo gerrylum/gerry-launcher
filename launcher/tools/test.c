@@ -130,6 +130,59 @@ static int reading(void) // the messages of the voice server, and what is sent t
     printf("messages: %d wrong\n", bad);
     return bad;
 }
+static int wishes(void) // the device tools: what the server asks, and what it is told
+{
+#define CALL(tool, args) "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"self.timer." tool "\",\"arguments\":{" args "}}}}"
+    static const struct { const char *json; int asked; double wait; const char *how; } W[] = {
+        { "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{\"vision\":{\"url\":\"http://x\",\"token\":\"a\\\"b\"}}}}}", ASKED_HELLO, 0, 0 },
+        { "{\"payload\":{\"method\":\"tools/list\",\"id\":2,\"jsonrpc\":\"2.0\"},\"type\":\"mcp\"}", ASKED_TOOLS, 0, 0 },
+        { "{\"type\":\"mcp\",\"payload\":{\"id\":90001,\"method\":\"tools/call\",\"params\":{\"name\":\"self.audio_speaker.set_volume\",\"arguments\":{\"volume\":100}}}}", ASKED_OTHER, 0, 0 },
+        { "{\"type\":\"mcp\",\"payload\":{\"method\":\"notifications/initialized\"}}", ASKED_NOTHING, 0, 0 }, { "{\"type\":\"mcp\"}", ASKED_NOTHING, 0, 0 }, { "{\"type\":\"tts\",\"state\":\"stop\"}", ASKED_NOTHING, 0, 0 },
+        { CALL("list", ""), ASKED_WISH, 0, "No timer is set." },
+        { CALL("change", "\"action\":\"pause\""), ASKED_WISH, 0, "Nothing was changed. No timer is set." },
+        { CALL("start", "\"minutes\":10,\"name\":\"Pasta\""), ASKED_WISH, 0, "Started: Pasta, 10 min left." },
+        { CALL("change", "\"action\":\"add\",\"minutes\":2"), ASKED_WISH, 60, "Now: Pasta, 11 min left." },
+        { CALL("start", "\"hours\":1,\"minutes\":\"30\""), ASKED_WISH, 0, "Started: 1 h 30 min timer, 1 h 30 min left." },
+        { CALL("start", "\"minutes\":0"), ASKED_WISH, 0, "Nothing was started: a timer can take 1 second to 23 hours, 59 minutes and 59 seconds." },
+        { CALL("start", "\"hours\":24"), ASKED_WISH, 0, "Nothing was started: a timer can take 1 second to 23 hours, 59 minutes and 59 seconds." },
+        { CALL("change", "\"action\":\"pause\""), ASKED_WISH, 0, "Nothing was changed: it is not clear which one is meant. 1: Pasta, 11 min left. 2: 1 h 30 min timer, 1 h 30 min left." },
+        { CALL("change", "\"action\":\"pause\",\"timer\":\"pasta timer\""), ASKED_WISH, 0, "Now: Pasta, 11 min left, paused." },
+        { CALL("change", "\"action\":\"pause\",\"timer\":1"), ASKED_WISH, 30, "It was like that already: Pasta, 11 min left, paused." },
+        { CALL("change", "\"action\":\"resume\",\"timer\":\"1\""), ASKED_WISH, 0, "Now: Pasta, 11 min left." },
+        { CALL("start", "\"minutes\":5"), ASKED_WISH, 0, "Started: 5 min timer, 5 min left." },
+        { CALL("change", "\"action\":\"cancel\",\"timer\":\"15 minute timer\""), ASKED_WISH, 0, "Nothing was changed: no timer is called that. 1: Pasta, 11 min left. 2: 1 h 30 min timer, 1 h 29 min 30 s left. 3: 5 min timer, 5 min left." },
+        { CALL("start", "\"seconds\":90,\"name\":\"Chicken \\\"thighs\\\" in the oven\""), ASKED_WISH, 0, "Started: Chicken \"thigh, 1 min 30 s left." },
+        { CALL("start", "\"minutes\":1"), ASKED_WISH, 0, "Nothing was started: there is only room for four timers. 1: Pasta, 11 min left. 2: 1 h 30 min timer, 1 h 29 min 30 s left. 3: 5 min timer, 5 min left. 4: Chicken \"thigh, 1 min 30 s left." },
+        { CALL("change", "\"action\":\"cancel\",\"timer\":\"5 minute\""), ASKED_WISH, 0, "Cancelled: 5 min timer, 5 min left." },
+        { CALL("change", "\"action\":\"cancel\",\"timer\":\"chicken\""), ASKED_WISH, 0, "Cancelled: Chicken \"thigh, 1 min 30 s left." },
+        { CALL("change", "\"action\":\"add\",\"timer\":\"2\",\"minutes\":1400"), ASKED_WISH, 0, "Nothing was added, because a timer can take at most a day: 1 h 30 min timer, 1 h 29 min 30 s left." },
+        { CALL("change", "\"action\":\"explode\",\"timer\":\"2\""), ASKED_WISH, 0, "Nothing was changed: the action has to be pause, resume, cancel or add: 1 h 30 min timer, 1 h 29 min 30 s left." },
+        { CALL("change", "\"action\":\"cancel\",\"timer\":\"All\""), ASKED_WISH, 0, "Cancelled all timers, 2 in number." },
+        { CALL("start", "\"minutes\":3,\"name\":\"Tea\""), ASKED_WISH, 0, "Started: Tea, 3 min left." },
+        { CALL("change", "\"action\":\"cancel\",\"timer\":\"steak\""), ASKED_WISH, 0, "Nothing was changed: no timer is called that. 1: Tea, 3 min left." },
+        { CALL("change", "\"action\":\"cancel\""), ASKED_WISH, 0, "Cancelled: Tea, 3 min left." },
+    };
+    static char how[WISH_ANSWER], out[TALK_REPLY];
+    FILE *f = getenv("REPLIES") ? fopen(getenv("REPLIES"), "w") : 0; // one answer a line, for a look with a real JSON reader
+    int bad = 0;
+    step();
+    for (int i = 0; i < (int)(sizeof W / sizeof *W); i++) {
+        wish_t w;
+        int id = -1;
+        ms += W[i].wait * 1000 - 1000 / 60.; step(); // to the moment
+        const int asked = talk_asked(W[i].json, &id, &w);
+        strcpy(how, "1.0.0");
+        if (asked == ASKED_WISH) ui_wish(&w, how, sizeof how);
+        if (asked != W[i].asked || (W[i].how && strcmp(how, W[i].how))) printf("wish %d: %d, \"%s\"\n", i, asked, how), bad++;
+        const int n = talk_reply(out, sizeof out, "ab-12", asked, id, how);
+        if (!n != (asked == ASKED_NOTHING) || (n && n != (int)strlen(out))) printf("wish %d: a reply of %d\n", i, n), bad++;
+        if (f && n) fprintf(f, "%s\n", out);
+        if (n > TALK_REPLY - 300) printf("wish %d: the reply hardly fits, %d\n", i, n), bad++;
+    }
+    if (f) fclose(f);
+    printf("wishes: %d wrong\n", bad);
+    return bad;
+}
 static int networks(void) // the remembered Wi-Fi networks
 {
     logins_t l = { 0 };
@@ -165,6 +218,12 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 10, 10 }[rand() % 5]; if (a < 10 || card.n) ui_open(a); }
         if (rand() % 9 == 0) { extern void ui_timer(int, const char *); ui_timer(1 + rand() % 40, rand() % 2 ? "Tea" : ""); }
         if (rand() % 7 == 0) ui_open(2);
+        if (rand() % 9 == 0) {
+            wish_t w = { rand() % 3, 0, rand() % 400 };
+            char how[WISH_ANSWER];
+            strcpy(w.timer, (const char *[]){ "", "Tea", "1", "3", "all", "Oven" }[rand() % 6]); strcpy(w.action, (const char *[]){ "pause", "resume", "add", "cancel" }[rand() % 4]);
+            ui_wish(&w, how, sizeof how);
+        }
         if (rand() % 40 == 0) ms += rand() % 200000;
         if (rand() % 5 == 0) { talk.state = rand() % 6; talk.level = rand() % 100 / 100.f; talk.why = "The server hung up."; talk.replay = rand() % 2; const char *a = SAY + rand() % 200; strcpy(talk.heard, rand() % 3 ? "How far away is the moon right now?" : ""); strcpy(talk.said, rand() % 3 ? a : ""); talk.now = talk.said[0] ? rand() % strlen(a) : 0; strcpy(ui_server, rand() % 5 ? "192.168.1.20" : ""); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
@@ -207,7 +266,7 @@ int main(int c, char **v)
     if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
     card_in();
-    if (reading() || networks()) return 1;
+    if (reading() || wishes() || networks()) return 1;
     strcpy(ui_server, "192.168.1.20");
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
     f = fopen(v[2], "r");
@@ -233,6 +292,7 @@ int main(int c, char **v)
         if (cmd == 'Q') { talk.state = (int)a[0]; talk.level = a[1]; talk.why = a[2] < 0 ? "I didn\2t catch that." : "The server didn\2t answer."; talk.replay = a[2] < 0; strcpy(talk.heard, a[2] > 0 ? "How far away is the moon right now?" : ""); talk.said[0] = 0; talk.now = 0; if (a[2] > 1) { snprintf(talk.said, sizeof talk.said, "%s", SAY); talk.now = a[2]; } }
         if (cmd == 'A') { char w[TALK_SERVER] = ""; sscanf(line, "A %47s", w); strcpy(ui_server, w); }
         if (cmd == 'I') { extern void ui_timer(int, const char *); char w[20] = ""; sscanf(line, "I %*d %14s", w); ui_timer((int)a[0], w); }
+        if (cmd == 'K') { wish_t w = { WISH_START, 0, (int)a[0] }; char how[WISH_ANSWER]; sscanf(line, "K %*d %14s", w.timer); ui_wish(&w, how, sizeof how); }
         if (cmd == 'B') ui_home();
         if (cmd == 'E') ui_anywhere = a[0] > 0;
         if (cmd == 'X') ms += a[0] * 1000;

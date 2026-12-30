@@ -3,6 +3,7 @@
 #include "json.h"
 #include "online.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 static void no_pictures(char *s) // the font has no emoji, and a row of question marks would be worse than nothing
@@ -39,6 +40,81 @@ int talk_message(const char *json, char *text, size_t size)
     if (strcmp(state, "sentence_start")) return HEARD_NOTHING;
     words(json_member(json, "text"), text, size);
     return HEARD_SENTENCE;
+}
+/* the device tools */
+static const char TOOLS[] = "{\"tools\":["
+    "{\"name\":\"self.timer.start\",\"description\":\"Starts a countdown timer on the person's device. It runs there on its own, and its alarm rings there. Up to four can run at once.\","
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
+    "\"hours\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":23},\"minutes\":{\"type\":\"integer\",\"minimum\":0},\"seconds\":{\"type\":\"integer\",\"minimum\":0},"
+    "\"name\":{\"type\":\"string\",\"description\":\"What it is for, at most 14 letters, like Pasta. Only if the person said so.\"}},\"required\":[]}},"
+    "{\"name\":\"self.timer.change\",\"description\":\"Pauses, resumes, cancels or adds time to a timer on the person's device.\","
+    "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
+    "\"action\":{\"type\":\"string\",\"enum\":[\"pause\",\"resume\",\"cancel\",\"add\"]},"
+    "\"timer\":{\"type\":\"string\",\"description\":\"Its name, or its number in self.timer.list. Leave it out if there is only one. With cancel, 'all' is possible.\"},"
+    "\"minutes\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Only for add\"},\"seconds\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Only for add\"}},\"required\":[\"action\"]}},"
+    "{\"name\":\"self.timer.list\",\"description\":\"The timers on the person's device and the time each has left.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"required\":[]}}"
+    "]}";
+static float amount(const char *args, const char *key, float most)
+{
+    float v = 0;
+    char s[12];
+    const char *p = json_member(args, key);
+    if (!json_number(p, &v) && json_string(p, s, sizeof s)) json_number(s, &v); // some models write numbers as text
+    return v > 0 ? v < most ? v : most : 0;
+}
+int talk_asked(const char *json, int *id, wish_t *w)
+{
+    char s[24];
+    float n;
+    if (!json_string(json_member(json, "type"), s, sizeof s) || strcmp(s, "mcp")) return ASKED_NOTHING;
+    const char *p = json_member(json, "payload");
+    if (!json_string(json_member(p, "method"), s, sizeof s) || !json_number(json_member(p, "id"), &n)) return ASKED_NOTHING; // without a number it is only news
+    *id = (int)n;
+    if (!strcmp(s, "initialize")) return ASKED_HELLO;
+    if (!strcmp(s, "tools/list")) return ASKED_TOOLS;
+    if (strcmp(s, "tools/call")) return ASKED_OTHER;
+    p = json_member(p, "params");
+    if (!json_string(json_member(p, "name"), s, sizeof s)) return ASKED_OTHER;
+    const char *args = json_member(p, "arguments");
+    *w = (wish_t){ 0 };
+    if (!strcmp(s, "self.timer.start")) w->what = WISH_START;
+    else if (!strcmp(s, "self.timer.change")) w->what = WISH_CHANGE;
+    else if (!strcmp(s, "self.timer.list")) w->what = WISH_LIST;
+    else return ASKED_OTHER;
+    w->seconds = (int)(amount(args, "hours", 100) * 3600 + amount(args, "minutes", 6000) * 60 + amount(args, "seconds", 360000) + .5f);
+    const char *name = json_member(args, w->what == WISH_START ? "name" : "timer");
+    if (json_number(name, &n)) snprintf(w->timer, sizeof w->timer, "%d", (int)n); else words(name, w->timer, sizeof w->timer);
+    json_string(json_member(args, "action"), w->action, sizeof w->action);
+    return ASKED_WISH;
+}
+static int quoted(char *out, int size, const char *s) // as it has to be inside a JSON text
+{
+    int n = 0;
+    for (; *s && n < size - 3; s++) {
+        const unsigned char c = *s;
+        if (c == '"' || c == '\\') out[n++] = '\\';
+        out[n++] = c == 2 ? '\'' : c < 32 ? ' ' : c;
+    }
+    out[n] = 0;
+    return n;
+}
+int talk_reply(char *out, size_t size, const char *session, int asked, int id, const char *text)
+{
+    char q[WISH_ANSWER + 60];
+    if (asked == ASKED_NOTHING) return 0;
+    int n = snprintf(out, size, "{\"session_id\":\"%s\",\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":%d,", session, id);
+    if (n >= (int)size) return 0;
+    char *o = out + n;
+    const int left = (int)size - n;
+    int k;
+    if (asked == ASKED_TOOLS) k = snprintf(o, left, "\"result\":%s}}", TOOLS);
+    else if (asked == ASKED_OTHER) k = snprintf(o, left, "\"error\":{\"code\":-32601,\"message\":\"This device does not have that\"}}}");
+    else {
+        quoted(q, sizeof q, text);
+        if (asked == ASKED_HELLO) k = snprintf(o, left, "\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"glass-launcher\",\"version\":\"%s\"}}}}", q);
+        else k = snprintf(o, left, "\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}],\"isError\":false}}}", q);
+    }
+    return k < left ? n + k : 0;
 }
 bool talk_place(const char *json, char *url, size_t nurl, char *token, size_t ntoken)
 {

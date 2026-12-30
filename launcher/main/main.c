@@ -254,6 +254,8 @@ static void assistant(void) // passes news both ways
 {
     static talk_place_t p;
     talk_read(&talk);
+    wish_t w;
+    if (talk_wish(&w)) { char how[WISH_ANSWER]; ui_wish(&w, how, sizeof how); talk_granted(w.turn, how); }
     talk_network(net.state == NET_ON ? net.ssid : "");
     if (!ui_busy() && talk_found(&p)) {
         ui_anywhere = p.url[0];

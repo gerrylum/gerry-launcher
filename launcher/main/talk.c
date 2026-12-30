@@ -30,12 +30,16 @@
 #define PACKET 4096
 #define SECOND 1000000LL
 static const char *TAG = "talk";
+static const char *version(void) { const char *v = esp_app_get_description()->version, *s = strrchr(v, ' '); return s ? s + 1 : "1"; } // like "16 1.1.6", see CMakeLists.txt
 static QueueHandle_t box;
 static SemaphoreHandle_t lock;
 EXT_RAM_BSS_ATTR static talk_t now;     // guarded by lock, as are the next lines
 static bool changed, place_new;
 static char server[TALK_SERVER], network[33];
 EXT_RAM_BSS_ATTR static talk_place_t place;
+static wish_t wish;                     // what the server wants of the timers, also guarded by lock, as are the next two
+static enum { WISH_NONE, WISH_NEW, WISH_TAKEN, WISH_DONE } wish_state;
+EXT_RAM_BSS_ATTR static char granted[WISH_ANSWER];
 #define SET(...) do { xSemaphoreTake(lock, portMAX_DELAY); __VA_ARGS__; changed = true; xSemaphoreGive(lock); } while (0)
 
 // only used by the task
@@ -49,6 +53,7 @@ static int out_n, out_at;
 static char id[18], session[64], used[TALK_SERVER];
 static int64_t since, voice_at;         // when this state began; when the server last heard somebody
 static bool all_said;
+static int wish_id;                     // the number the server gave its request
 static louder_t loud;
 static ear_t ear;
 static int64_t silence_at;              // when the next piece of silence is due
@@ -89,7 +94,23 @@ bool talk_found(talk_place_t *out)
 }
 void talk_ask(int what) { if (box) xQueueSend(box, &what, 0); }
 
+bool talk_wish(wish_t *w)
+{
+    if (!lock || xSemaphoreTake(lock, 0) != pdTRUE) return false;
+    const bool yes = wish_state == WISH_NEW;
+    if (yes) { *w = wish; wish_state = WISH_TAKEN; }
+    xSemaphoreGive(lock);
+    return yes;
+}
+void talk_granted(int turn, const char *how)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (wish_state == WISH_TAKEN && wish.turn == turn) { strlcpy(granted, how, sizeof granted); wish_state = WISH_DONE; }
+    xSemaphoreGive(lock);
+}
+
 /* ---------- the connection ---------- */
+static void no_wish(void) { xSemaphoreTake(lock, portMAX_DELAY); wish_state = WISH_NONE; xSemaphoreGive(lock); } // also one that nobody has taken yet
 static void go(int state) { since = esp_timer_get_time(); SET(now.state = state; now.level = 0; now.why = 0); }
 static void hang_up(void)
 {
@@ -97,6 +118,7 @@ static void hang_up(void)
     link_ = under = 0;
     in_n = 0;
     session[0] = 0;
+    no_wish();
 }
 static void quiet(void) { speaker_listen(false); speaker_hush(); out_n = out_at = 0; kept_at = -1; }
 static void fail(const char *why)
@@ -118,6 +140,37 @@ static bool microphone(const char *state)
     char s[160];
     snprintf(s, sizeof s, "{\"session_id\":\"%s\",\"type\":\"listen\",\"state\":\"%s\",\"mode\":\"auto\"}", session, state);
     return tell(s);
+}
+static void reply(int asked, int id, const char *text) // to a request about the device tools
+{
+    EXT_RAM_BSS_ATTR static char s[TALK_REPLY];
+    const int n = talk_reply(s, sizeof s, session, asked, id, text);
+    if (n && link_ && esp_transport_ws_send_raw(link_, WS_TRANSPORT_OPCODES_TEXT | WS_TRANSPORT_OPCODES_FIN, s, n, 3000) < 0) ESP_LOGW(TAG, "a reply got lost"); // reading notices what is wrong
+}
+static bool tools(void) // true if the message was about them
+{
+    wish_t w;
+    int id = 0;
+    const int asked = talk_asked(in, &id, &w);
+    if (asked == ASKED_NOTHING) return false;
+    if (asked != ASKED_WISH) { reply(asked, id, version()); return true; }
+    ESP_LOGI(TAG, "wish %d: \"%s\" %s %d s", w.what, w.timer, w.action, w.seconds);
+    if (now.state != TALK_THINKING && now.state != TALK_SPEAKING) { reply(asked, id, "Nothing was done, because the person stopped this."); return true; }
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool busy = wish_state != WISH_NONE;
+    if (!busy) { w.turn = wish.turn + 1; wish = w; wish_state = WISH_NEW; wish_id = id; }
+    xSemaphoreGive(lock);
+    if (busy) reply(asked, id, "Nothing was done, because the device was still busy with the last request. Try once more.");
+    return true;
+}
+static void grant(void) // passes on what became of a wish
+{
+    EXT_RAM_BSS_ATTR static char how[WISH_ANSWER];
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const bool yes = wish_state == WISH_DONE;
+    if (yes) { strcpy(how, granted); wish_state = WISH_NONE; }
+    xSemaphoreGive(lock);
+    if (yes) { ESP_LOGI(TAG, "%s", how); reply(ASKED_WISH, wish_id, how); }
 }
 // One whole message. 1: there is one, and it is text; 2: sound; 0: not yet; -1: the connection is gone
 static int receive(int wait_ms)
@@ -154,7 +207,7 @@ static bool where(char *url, size_t nurl, char *token, size_t ntoken) // the ser
     const esp_http_client_config_t c = { .url = page, .method = HTTP_METHOD_POST, .timeout_ms = 6000, .user_agent = "glass-launcher" };
     esp_http_client_handle_t h = esp_http_client_init(&c);
     if (!h) return false;
-    int n = snprintf(body, sizeof body, "{\"application\":{\"name\":\"glass-launcher\",\"version\":\"%.12s\"},\"board\":{\"type\":\"glass-launcher\"}}", strrchr(esp_app_get_description()->version, ' ') ? strrchr(esp_app_get_description()->version, ' ') + 1 : "1");
+    int n = snprintf(body, sizeof body, "{\"application\":{\"name\":\"glass-launcher\",\"version\":\"%.12s\"},\"board\":{\"type\":\"glass-launcher\"}}", version());
     esp_http_client_set_header(h, "Content-Type", "application/json");
     esp_http_client_set_header(h, "Device-Id", id);
     esp_http_client_set_header(h, "Client-Id", id);
@@ -191,7 +244,7 @@ static const char *call(char *url, const char *token) // url is taken apart. Why
     esp_transport_ws_set_headers(link_, headers);
     if (token[0]) esp_transport_ws_set_auth(link_, auth);
     if (esp_transport_connect(link_, host, port, safe ? 10000 : 6000) < 0 || esp_transport_ws_get_upgrade_request_status(link_) != 101) return "The voice server didn\2t answer.";
-    if (!tell("{\"type\":\"hello\",\"version\":1,\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":60}}")) return "The connection broke.";
+    if (!tell("{\"type\":\"hello\",\"version\":1,\"features\":{\"mcp\":true},\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":60}}")) return "The connection broke.";
     for (int64_t end = esp_timer_get_time() + 10 * SECOND; esp_timer_get_time() < end;) {
         int r = receive(200);
         if (r < 0) return "The server hung up.";
@@ -202,6 +255,7 @@ static const char *call(char *url, const char *token) // url is taken apart. Why
             opus_decoder_ctl(dec, OPUS_RESET_STATE);
             return 0;
         }
+        if (r == 1) tools(); // some servers ask for them before they say hello
         if (r) in_n = 0;
     }
     return "The server didn\2t say hello.";
@@ -324,6 +378,7 @@ static void add_sentence(const char *s)
 static void message(void)
 {
     EXT_RAM_BSS_ATTR static char text[600];
+    if (tools()) return;
     int what = talk_message(in, text, sizeof text);
     const int state = now.state;
     const bool waiting = state == TALK_THINKING || state == TALK_SPEAKING;
@@ -349,6 +404,7 @@ static void pump(void)
 {
     const int64_t t = esp_timer_get_time();
     const int state = now.state;
+    grant();
     if (out_at < out_n) out_at += speaker_say(out + out_at, out_n - out_at);
     if (out_at < out_n) vTaskDelay(pdMS_TO_TICKS(20)); // there is plenty to play. What the server sends meanwhile waits in the network
     else {
@@ -398,6 +454,9 @@ static void do_(int what)
     if (what != ASK_STOP && what != ASK_LEAVE) return;
     if (link_ && (state == TALK_SPEAKING || state == TALK_THINKING)) tell("{\"type\":\"abort\"}");
     quiet();
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (wish_state == WISH_NEW) { strcpy(granted, "Nothing was done, because the person stopped this."); wish_state = WISH_DONE; }
+    xSemaphoreGive(lock);
     if (what == ASK_LEAVE || state == TALK_JOINING || state == TALK_LISTENING) hang_up(); // also makes the server forget a half question
     if (what == ASK_LEAVE) SET(now.replay = false);
     if (what == ASK_LEAVE || state != TALK_IDLE) go(TALK_IDLE);

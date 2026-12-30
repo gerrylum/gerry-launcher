@@ -1373,8 +1373,8 @@ static void view_talk(void)
     }
     else if (state != TALK_THINKING) {
         text(V0 + 1, "Ask me anything", SCR_W / 2, 160, F30_7, WHITE, 1, 1);
-        text(V0 + 2, "Tap, then just speak. Answers", SCR_W / 2, 206, F21_5, WHITE, .8f, 1);
-        text(V0 + 3, "come from your own voice server.", SCR_W / 2, 234, F21_5, WHITE, .8f, 1);
+        text(V0 + 2, "Tap, then just speak. Or say:", SCR_W / 2, 206, F21_5, WHITE, .8f, 1);
+        text(V0 + 3, "Set a 10 minute pasta timer", SCR_W / 2, 234, F21_5, WHITE, .8f, 1);
     }
     if (state == TALK_THINKING) { // above the button, or in the middle
         float y = talk.heard[0] ? 296 : 190;
@@ -1419,13 +1419,15 @@ static void timer_pause(ctimer_t *t)
     if (t->state == TIMER_RUNS) { t->left = timer_left(t); t->state = TIMER_PAUSED; }
     else if (t->state == TIMER_PAUSED) { t->end = st.now + t->left; t->state = TIMER_RUNS; }
 }
-static void timer_minute(ctimer_t *t)
+static bool timer_more(ctimer_t *t, int seconds)
 {
-    if (t->state == TIMER_DONE) { t->state = TIMER_RUNS; t->end = st.now + 60000; t->total = 60; return; }
-    if (timer_left(t) > 86340e3) return;
-    if (t->state == TIMER_RUNS) t->end += 60000; else t->left += 60000;
-    t->total += 60;
+    if (t->state == TIMER_DONE) { t->state = TIMER_RUNS; t->end = st.now + seconds * 1000.; t->total = seconds; return true; }
+    if (timer_left(t) + seconds * 1000. > 86400e3) return false;
+    if (t->state == TIMER_RUNS) t->end += seconds * 1000.; else t->left += seconds * 1000.;
+    t->total += seconds;
+    return true;
 }
+static void timer_minute(ctimer_t *t) { timer_more(t, 60); }
 static int wheel_value(int i) { const int n = i ? 60 : 24, v = rnd(S.wheel[i].t) % n; return v < 0 ? v + n : v; }
 static void wheels_read(void) { for (int i = 0; i < 3; i++) tm.set[i] = wheel_value(i); }
 static void wheels_to(int seconds) // the short way round
@@ -1440,15 +1442,19 @@ static void wheels_to(int seconds) // the short way round
     }
     wheels_read();
 }
-static void timer_start(void)
+static bool timer_add(int total, const char *name)
 {
-    const int total = tm.set[0] * 3600 + tm.set[1] * 60 + tm.set[2];
-    if (!total || tm.n == MAX_TIMERS) return;
+    if (!total || tm.n == MAX_TIMERS) return false;
     ctimer_t *t = &tm.t[tm.n];
     *t = (ctimer_t){ .state = TIMER_RUNS, .total = total, .end = st.now + total * 1000. };
-    memcpy(t->name, tm.name, NAME);
-    tm.name[0] = 0;
+    snprintf(t->name, NAME, "%s", name);
     tm.one = tm.n++;
+    return true;
+}
+static void timer_start(void)
+{
+    if (!timer_add(tm.set[0] * 3600 + tm.set[1] * 60 + tm.set[2], tm.name)) return;
+    tm.name[0] = 0;
     timers_view(TV_ONE);
 }
 static bool timers_step(double ms) // true when one has just run out
@@ -1527,6 +1533,87 @@ static float left_part(const ctimer_t *t, float r) // of the ring, in steps of h
 {
     const float steps = roundf(PI2 * r * 2);
     return clampf(roundf((float)(timer_left(t) / (t->total * 1000.)) * steps) / steps, 0, 1);
+}
+/* timers by voice: the assistant's server asks, and gets an answer in words, from which it makes its own */
+static void timer_says(char *s, size_t n, const ctimer_t *t)
+{
+    char all[24], left[24];
+    span_name(all, sizeof all, t->total);
+    span_name(left, sizeof left, left_seconds(t));
+    if (t->name[0]) snprintf(s, n, "%s", t->name); else snprintf(s, n, "%s timer", all);
+    const size_t k = strlen(s);
+    if (t->state == TIMER_DONE) snprintf(s + k, n - k, ", has run out"); else snprintf(s + k, n - k, ", %s left%s", left, t->state == TIMER_PAUSED ? ", paused" : "");
+}
+static void timers_say(char *s, size_t n) // adds all of them to a text
+{
+    for (int i = 0; i < tm.n; i++) {
+        char one[64];
+        timer_says(one, sizeof one, &tm.t[i]);
+        const size_t k = strlen(s);
+        snprintf(s + k, n - k, "%s%d: %s.", k ? " " : "", i + 1, one);
+    }
+    if (!tm.n) { const size_t k = strlen(s); snprintf(s + k, n - k, "%sNo timer is set.", k ? " " : ""); }
+}
+static bool alike(const char *a, const char *b, bool part) // capitals do not matter. part: b may also be in a, from the start of a word
+{
+    for (const char *from = a;; a++) {
+        if (a > from && a[-1] != ' ' && *a) continue;
+        const char *p = a, *q = b;
+        while (*q && (*p | (*p >= 'A' && *p <= 'Z' ? 32 : 0)) == (*q | (*q >= 'A' && *q <= 'Z' ? 32 : 0))) p++, q++;
+        if (!*q && (part || !*p)) return true;
+        if (!part || !*a) return false;
+    }
+}
+static int timer_called(const char *want) // -1: none, -2: it could be several
+{
+    char name[24], all[24];
+    snprintf(name, sizeof name, "%s", want);
+    for (size_t k = strlen(name); k > 6 && alike(name + k - 6, " timer", false); k = strlen(name)) name[k - 6] = 0;
+    if (!name[0]) return tm.n == 1 ? 0 : tm.n ? -2 : -1;
+    if (name[0] >= '1' && name[0] <= '9' && !name[1]) return name[0] - '1' < tm.n ? name[0] - '1' : -1;
+    for (int how = 0; how < 3; how++) { // the very name, then one that contains it or, as names are cut off, is contained in it, then how long it was set for
+        int k = -1, n = 0;
+        for (int i = 0; i < tm.n; i++) {
+            const char *s = tm.t[i].name;
+            span_name(all, sizeof all, tm.t[i].total);
+            if (how == 0 ? alike(s, name, false) : how == 1 ? s[0] && (alike(s, name, true) || alike(name, s, true)) : !s[0] && alike(name, all, true)) k = i, n++;
+        }
+        if (n) return n > 1 ? -2 : k;
+    }
+    return -1;
+}
+void ui_wish(const wish_t *w, char *s, size_t n)
+{
+    char one[64];
+    s[0] = 0;
+    if (w->what == WISH_LIST) { timers_say(s, n); return; }
+    if (w->what == WISH_START) {
+        if (w->seconds < 1 || w->seconds >= 86400) { snprintf(s, n, "Nothing was started: a timer can take 1 second to 23 hours, 59 minutes and 59 seconds."); return; }
+        if (!timer_add(w->seconds, w->timer)) { snprintf(s, n, "Nothing was started: there is only room for four timers."); timers_say(s, n); return; }
+        timer_says(one, sizeof one, &tm.t[tm.n - 1]);
+        snprintf(s, n, "Started: %s.", one);
+        const settings_t o = ui_settings();
+        if (!o.bell || !o.volume) { const size_t k = strlen(s); snprintf(s + k, n - k, " The device's sound is off, so its alarm will only show on the screen."); }
+        return;
+    }
+    if (!strcmp(w->action, "cancel") && alike(w->timer, "all", false)) {
+        const int k = tm.n;
+        while (tm.n) timer_remove(tm.n - 1);
+        snprintf(s, n, k ? "Cancelled all timers, %d in number." : "No timer is set.", k);
+        return;
+    }
+    const int i = timer_called(w->timer);
+    if (i < 0) { snprintf(s, n, !tm.n ? "Nothing was changed." : i == -1 ? "Nothing was changed: no timer is called that." : "Nothing was changed: it is not clear which one is meant."); timers_say(s, n); return; }
+    ctimer_t *t = &tm.t[i];
+    const char *done = "Now";
+    if (!strcmp(w->action, "cancel")) { timer_says(one, sizeof one, t); timer_remove(i); snprintf(s, n, "Cancelled: %s.", one); return; }
+    if (!strcmp(w->action, "add")) { if (!w->seconds) done = "Nothing was added, because no time was given"; else if (!timer_more(t, w->seconds)) done = "Nothing was added, because a timer can take at most a day"; }
+    else if (!strcmp(w->action, "pause") || !strcmp(w->action, "resume")) {
+        const int want = w->action[0] == 'p' ? TIMER_PAUSED : TIMER_RUNS;
+        if (t->state == TIMER_DONE) done = "Nothing was changed"; else if (t->state == want) done = "It was like that already"; else timer_pause(t);
+    } else done = "Nothing was changed: the action has to be pause, resume, cancel or add";
+    timer_says(one, sizeof one, t);
+    snprintf(s, n, "%s: %s.", done, one);
 }
 static void button(int id, const char *s, float x, float w, int look, int kind, int i) // look: 0 quiet, 1 strong, 2 not now. Takes two ids
 {
