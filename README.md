@@ -6,6 +6,7 @@ A glass-style, gesture-driven launcher for the Waveshare ESP32-S3-Touch-AMOLED-1
 - `launcher/`: the firmware, version 1.1.9. It loads apps from the memory card, updates itself over Wi-Fi, records voice notes to the card, and has an Assistant that answers spoken questions through a voice server at home, from anywhere, and sets timers when asked. See [its README](launcher/README.md) for use and building.
 - `sdk/`: what apps are built against, with an example. See [its README](sdk/README.md).
 - `apps/dice/`: the dice roller, the first app for the card. Build it with `python sdk/build.py apps/dice`.
+- `apps/rascal/`: Rooftop Rascal, an endless runner in 3D about an orange cat, also for the card. Build it with `python sdk/build.py apps/rascal`.
 - `mockup/`: the browser version of the interface. Open `index.html`.
 - `benchmark/`: the earlier rendering speed test. See [its README](benchmark/README.md).
 

@@ -1,0 +1,27 @@
+# Rooftop Rascal
+
+An endless runner for the memory card: an orange tabby cat runs over the rooftops of a city, into the screen.
+
+- Tap or swipe up to jump, and again in the air for a second jump. Swipe left or right to change lanes. Swipe down to slide under washing.
+- The left button on the title screen changes the light: Moonlight, Morning or Dusk. The best score, the light and the quality are saved.
+- **Speed test** lets the game play itself for about 35 seconds, once with each way of drawing, and shows a table: frames a second, the longest frame, and the time per frame for working out the shapes and for painting them, all in milliseconds. The best looking one with at least 40 frames a second is marked. Tap another line to pick that instead. The same numbers go to the serial port.
+
+| | pixels drawn |
+|---|---|
+| Full | 368 x 448 |
+| Mid | 184 x 448, smoothed to full width |
+| Low | 184 x 224, smoothed to full size |
+
+"No glow" leaves out the light on the roofs and around the bulbs. "Plain" has one colour in place of each picture of bricks, slate and so on.
+
+## Files
+
+- `app.c`: the screens and the speed test
+- `game.c`: the rules, the roofs that are made up on the way, and the autopilot
+- `city.c`, `cat.c`: what is drawn, and the three moods
+- `r3d.c`: the 3D renderer. Both cores share the shapes, then draw the picture in bands of ten rows with a depth buffer in fast memory
+- `rascal.bin`, `icon.png`: the painted pictures, made by `node assets.js` from the code in `mockup/`
+- `mockup/`: the design, runs in a browser
+- `test.txt`: a walk through the screens for the launcher's `tools/test.c`; `tools/test.c`: draws the game on a PC
+
+The renderer does without `recip0.s` and `rsqrt0.s`: the emulator does not know them.
