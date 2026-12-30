@@ -17,7 +17,7 @@ enum { A_PLAY, A_LOOK, A_TEST, A_USE, A_AGAIN, A_ROW };
 /* ---------- the speed test: the game plays itself, once with each way of drawing ---------- */
 #define WAYS 8
 #define WARM_MS 400
-#define TEST_MS 4000
+#define TEST_MS 2500
 typedef struct { opt_t o; const char *name; } way_t;
 static const way_t WAY[WAYS] = {
     { { SIZE_FULL, true, true }, "Full" }, { { SIZE_FULL, true, false }, "Full, no glow" }, { { SIZE_FULL, false, false }, "Full, plain" },
@@ -99,11 +99,12 @@ static void text(int id, const char *s, float x, float y, int font, uint32_t c, 
     os->text(id, s, x + 1, y + 2, font, NIGHT, .7f, align);
     os->text(id + 1, s, x, y, font, c, 1, align);
 }
-static void button(int id, float x, float y, float w, float h, bool strong, const char *s, int act)
+static void button(int id, bool right, bool strong, const char *s, int act) // at the bottom, one on each side. All of that quarter takes the finger, so that a near miss counts too
 {
-    os->box(id, x, y, w, h, h / 2, strong ? 0xFFB347 : NIGHT, strong ? 1 : .72f);
-    os->text(id + 1, s, x + w / 2, y + h / 2, FONT_22_6, strong ? 0x2a1405 : WHITE, 1, ALIGN_MIDDLE);
-    os->touch(x, y, w, h, act, TOUCH_TAP);
+    const float x = right ? SCR_W / 2 + 6 : 14, w = SCR_W / 2 - 20;
+    os->box(id, x, 360, w, 68, 28, strong ? 0xFFB347 : NIGHT, strong ? 1 : .72f);
+    os->text(id + 1, s, x + w / 2, 394, FONT_22_6, strong ? 0x2a1405 : WHITE, 1, ALIGN_MIDDLE);
+    os->touch(right ? SCR_W / 2 : 0, 334, SCR_W / 2, SCR_H - 334, act, TOUCH_TAP);
 }
 static void view_table(void)
 {
@@ -111,19 +112,19 @@ static void view_table(void)
     static const int X[4] = { 176, 232, 294, 352 };
     char s[32];
     os->box(10, 0, 0, SCR_W, SCR_H, 0, NIGHT, 1);
-    os->text(11, "Speed test", SCR_W / 2, 26, FONT_24_6, WHITE, 1, ALIGN_MIDDLE);
-    for (int i = 0; i < 4; i++) os->text(12 + i, H[i], X[i], 58, FONT_20_5, SOFT, 1, ALIGN_RIGHT);
+    os->text(11, "Speed test", SCR_W / 2, 24, FONT_24_6, WHITE, 1, ALIGN_MIDDLE);
+    for (int i = 0; i < 4; i++) os->text(12 + i, H[i], X[i], 54, FONT_20_5, SOFT, 1, ALIGN_RIGHT);
     for (int i = 0; i < WAYS; i++) {
-        const float y = 90 + i * 34, v[4] = { test.got[i].fps, test.got[i].worst, test.got[i].shapes, test.got[i].pixels };
+        const float y = 86 + i * 33, v[4] = { test.got[i].fps, test.got[i].worst, test.got[i].shapes, test.got[i].pixels };
         const bool on = i == test.pick;
-        if (on) os->box(20 + i * 6, 6, y - 17, SCR_W - 12, 34, 12, 0xFFB347, 1);
+        if (on) os->box(20 + i * 6, 6, y - 16, SCR_W - 12, 32, 12, 0xFFB347, 1);
         os->text(21 + i * 6, WAY[i].name, 14, y, FONT_20_5, on ? 0x2a1405 : WHITE, 1, ALIGN_LEFT);
         for (int j = 0; j < 4; j++) { if (v[j] < 9.95f) os->print(s, sizeof s, "%d.%d", (int)(v[j] + .05f), (int)((v[j] + .05f) * 10) % 10); else os->print(s, sizeof s, "%d", (int)(v[j] + .5f)); os->text(22 + i * 6 + j, s, X[j], y, FONT_20_5, on ? 0x2a1405 : WHITE, 1, ALIGN_RIGHT); }
-        os->touch(0, y - 17, SCR_W, 34, A_ROW + i, TOUCH_TAP);
+        os->touch(0, y - 16, SCR_W, 33, A_ROW + i, TOUCH_TAP);
     }
-    os->text(80, "max, shape, paint: milliseconds", SCR_W / 2, 364, FONT_20_5, SOFT, 1, ALIGN_MIDDLE);
-    button(82, 30, 384, 130, 46, false, "Again", A_AGAIN);
-    button(84, 172, 384, 166, 46, true, "Use this", A_USE);
+    os->text(80, "in ms", 14, 54, FONT_20_5, SOFT, 1, ALIGN_LEFT);
+    button(82, false, false, "Again", A_AGAIN);
+    button(84, true, true, "Use this", A_USE);
 }
 static void view(void)
 {
@@ -135,8 +136,8 @@ static void view(void)
         os->touch(0, 0, SCR_W, SCR_H, A_PLAY, TOUCH_TAP);
         os->picture(1, logo, SCR_W / 2, 66, 1);
         if (saved.best) { os->print(s, sizeof s, "Best %u", (unsigned)saved.best); text(2, s, SCR_W / 2, 122, FONT_22_6, WHITE, ALIGN_MIDDLE); }
-        button(8, 18, 388, 148, 44, false, scene_name(saved.mood), A_LOOK);
-        button(10, 202, 388, 148, 44, false, "Speed test", A_TEST);
+        button(8, false, false, scene_name(saved.mood), A_LOOK);
+        button(10, true, false, "Speed test", A_TEST);
         break;
     case PLAY:
         os->touch(0, 0, SCR_W, SCR_H, A_PLAY, TOUCH_DRAG);
@@ -154,6 +155,7 @@ static void view(void)
     default:
         os->print(s, sizeof s, "Speed test, %d of %d", test.way + 1, WAYS); text(1, s, SCR_W / 2, 28, FONT_22_6, WHITE, ALIGN_MIDDLE);
         text(3, WAY[test.way].name, SCR_W / 2, 58, FONT_26_6, 0xFFB347, ALIGN_MIDDLE);
+        if (test.way) { os->print(s, sizeof s, "%s: %d fps", WAY[test.way - 1].name, (int)(test.got[test.way - 1].fps + .5f)); text(5, s, SCR_W / 2, 90, FONT_22_6, WHITE, ALIGN_MIDDLE); }
     }
 }
 static void play(void) { page = PLAY; game_start(); sound_in = 0; }
