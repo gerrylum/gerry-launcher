@@ -134,7 +134,7 @@ static struct {
     const char *why;
     double since;
     int fonts, pictures;
-    bool full, lent, moving, wake;  // full: it covers the whole screen. lent: it has the memory of the frosted pictures
+    bool full, lent, moving, wake, whole; // whole: a swipe from the left edge is for the app too. full: it covers the whole screen. lent: it has the memory of the frosted pictures
     double rest;
     struct { bool shown; int tag, x, y, w, h; } canvas;
     rect_t panel;                   // the opening app's edges
@@ -2050,7 +2050,7 @@ static void own_canvas(int id, int tag, float x, float y, int w, int h)
     o->p[0] = X; o->p[1] = Y; o->p[2] = w; o->p[3] = h; o->p[4] = own_radius;
     run.canvas.shown = true; run.canvas.tag = tag; run.canvas.x = X; run.canvas.y = Y; run.canvas.w = w; run.canvas.h = h;
 }
-static void own_touch(float x, float y, float w, float h, int act, int kind) { hit(x, y, w, h, kind == TOUCH_DRAG ? H_OWN_DRAG : H_OWN, act); }
+static void own_touch(float x, float y, float w, float h, int act, int kind) { if (kind == TOUCH_ALL) run.whole = true; else hit(x, y, w, h, kind == TOUCH_DRAG ? H_OWN_DRAG : H_OWN, act); }
 static const os_t OS = {
     .api = APP_API, .alloc = own_alloc, .print = own_print, .log = own_log, .now = own_now, .tilt = own_tilt, .save = own_save, .knock = own_knock, .sound_soon = own_sound_soon,
     .add_font = own_add_font, .add_picture = own_add_picture, .box = own_box, .ring = own_ring, .text = own_text, .text_width = own_text_width,
@@ -2103,7 +2103,7 @@ static void own_view(float r)
 {
     if (run.app != st.app) return;
     own_radius = r;
-    if (run.state == RUN_READY) { float a = G.a; G.a *= clampf(S.ready.x, 0, 1); if (G.a > 0) run.a->view(); G.a = a; }
+    if (run.state == RUN_READY) { float a = G.a; G.a *= clampf(S.ready.x, 0, 1); run.whole = false; if (G.a > 0) run.a->view(); G.a = a; }
     else if (run.state == RUN_FAILED) {
         char s[44];
         snprintf(s, sizeof s, "%s can\2t open", app_name(run.app));
@@ -2377,7 +2377,7 @@ void ui_move(float x, float y, double t)
     float dx = x - F.x0, dy = y - F.y0;
     if (F.hit && F.hot.kind == H_KEY) { keys_move(F.hot.i, x, y, hypotf(dx, dy)); return; }
     if (F.mode == M_DRAG) { drag(&F.hot, x); return; }
-    if (F.hit && F.hot.kind == H_OWN_DRAG && (!F.mode || F.mode == M_OWN) && !(!F.mode && F.x0 < 24 && dx > fabsf(dy))) { // the app gets the movement
+    if (F.hit && F.hot.kind == H_OWN_DRAG && (!F.mode || F.mode == M_OWN) && !(!F.mode && !run.whole && F.x0 < 24 && dx > fabsf(dy))) { // the app gets the movement
         F.path += hypotf(mx, my);
         if (F.path > 14) { F.mode = M_OWN; if (own_runs() && run.a->drag) run.a->drag(F.hot.i, mx, my, false); }
         return;

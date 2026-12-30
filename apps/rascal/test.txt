@@ -1,0 +1,97 @@
+# Rooftop Rascal in the launcher: each P saves a picture
+F 100
+D 184 430
+M 184 150 200
+U
+F 70
+D 76 56
+F 4
+U
+F 100
+P title
+D 90 410
+F 3
+U
+F 20
+P dusk
+D 184 250
+F 3
+U
+F 60
+P run
+D 200 300
+M 260 300 60
+U
+F 20
+P right
+D 200 300
+M 200 220 60
+U
+F 12
+P jump
+D 200 220
+M 200 300 60
+U
+F 12
+P slide
+F 900
+P over
+D 184 411
+F 3
+U
+F 40
+P again
+B
+F 60
+D 76 56
+F 4
+U
+F 80
+P title2
+D 276 410
+F 3
+U
+F 100
+P test
+F 300
+P test2
+F 1500
+P table
+D 184 154
+F 3
+U
+F 10
+P pick
+D 250 407
+F 3
+U
+F 30
+P used
+# during a run, a swipe from the left edge does not
+D 184 250
+F 3
+U
+F 60
+D 4 250
+M 220 256 80
+U
+F 20
+P edge
+B
+F 60
+P edge2
+D 76 56
+F 4
+U
+F 100
+# between runs, a swipe up leaves the game
+D 184 250
+F 3
+U
+F 900
+P over2
+D 184 430
+M 184 200 120
+U
+F 60
+P left

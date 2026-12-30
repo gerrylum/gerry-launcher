@@ -1,12 +1,12 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-Version 1.1.9 takes out the sample apps: music, activity, lights, calendar and level. Version 1.1.8 makes recordings clearer. Version 1.1.7 added the voice recorder. In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Version 1.1.10 lets a game on the card keep a swipe from the left edge while you play. Version 1.1.9 takes out the sample apps: music, activity, lights, calendar and level. Version 1.1.8 makes recordings clearer. Version 1.1.7 added the voice recorder. In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
 From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 only finds 1.0.0, which it shows as "Version 9"; the next one comes after that. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
 
-- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.9-start.bin 0x10000 glass-launcher-1.1.9-update.bin`. Both files are needed.
-- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.9.bin`. This resets the saved settings, the Wi-Fi password included.
+- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.10-start.bin 0x10000 glass-launcher-1.1.10-update.bin`. Both files are needed.
+- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.10.bin`. This resets the saved settings, the Wi-Fi password included.
 
 If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Once a launcher was installed over Wi-Fi, only use the full file at 0x0 with the cable: the board may be running from the other half of its memory, and then the file at 0x10000 is not the one that starts.
 
@@ -16,7 +16,7 @@ If the port does not connect, hold BOOT while plugging in the USB cable, then tr
 - Swipe up for all apps, and down to close them.
 - Swipe down on the home screen for controls, and up to close them.
 - Hold a finger still on an empty place to change the wallpaper.
-- In an app, swipe up from the lower part of the screen to leave, or right from the left edge.
+- In an app, swipe up from the lower part of the screen to leave, or right from the left edge. A game may take both while you play; the button always works.
 - BOOT goes home. Holding BOOT for a second turns a speed display on or off: average speed, slowest frame, and the least free internal memory since the start.
 - Settings scroll. They hold the wallpaper, brightness, Wi-Fi, when the screen dims and turns off, raise to wake, sound, 12 or 24 hours, °F or °C, the time zone, the apps, the memory card, updates, the Assistant's server, and under About the speed display, restart and factory reset. On these pages, swipe up from the very bottom to leave.
 - Settings, Apps: choose which apps show and in what order, the launcher's own ones too. The first three are on the home screen. An app of the card can have its saved data cleared.

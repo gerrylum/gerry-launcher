@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Rooftop Rascal</title>
+<meta name="claude:search" content="Playable mockup of a 3D endless runner seen from behind an orange tabby cat that runs into a city across the rooftops. The player changes between three lanes, jumps gaps and chimneys, and slides under washing lines to collect fish. Brick walls, worn roofs and glowing windows in moonlight, morning or dusk colours on a small 368 by 448 screen. Also known as a three-lane runner, like the subway and temple running games.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600&family=Lilita+One&family=Yellowtail&display=swap">
+<style>
+:root{--bg:#0a1230;--ink:#e4ebff;--deep:#1c2c5e;--hot:#ffb066;--low:#04081a}
+:root[data-mood=morning]{--bg:#b9e4df;--ink:#12344b;--deep:#8fcfd0;--hot:#a34107;--low:#d8f0e8}
+:root[data-mood=dusk]{--bg:#4a2468;--ink:#fff0dc;--deep:#6c3a8c;--hot:#ffc27a;--low:#35174d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1120px;margin:auto;padding:28px 16px 44px}
+h1{font:400 clamp(34px,6vw,50px)/1.05 "Lilita One",Figtree,sans-serif;margin:0 0 20px}
+h2{font:400 26px/1.1 "Lilita One",Figtree,sans-serif;margin:0 0 16px}
+#top{display:grid;grid-template-columns:minmax(0,416px) minmax(0,1fr);gap:28px 48px;align-items:center}
+#body{background:#08090c;border-radius:62px;padding:20px;box-shadow:0 0 0 2px #3a3e47,0 24px 0 -6px rgba(0,0,0,.2)}
+#play{display:block;width:100%;aspect-ratio:368/448;border-radius:44px;touch-action:none;cursor:pointer;outline-offset:6px}
+#picks{display:grid;gap:10px}
+button{display:grid;grid-template-columns:92px minmax(0,1fr);gap:16px;align-items:center;text-align:left;font:inherit;color:inherit;background:none;border:0;border-radius:22px;padding:10px;cursor:pointer}
+button canvas{width:92px;border-radius:14px;display:block}button b{display:block;font:400 21px/1.2 "Lilita One",Figtree,sans-serif}
+button[aria-pressed=true]{background:var(--deep)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:18px 10px 0}dt{font-weight:600;color:var(--hot)}dd{margin:0}
+section{background:var(--low);padding:36px 16px 44px}section>div{max-width:1088px;margin:auto}
+.shots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+figure{margin:0}figure canvas{width:100%;display:block;border-radius:12%/10%}figcaption{margin-top:8px;font-size:15px}
+@media(max-width:760px){#top{grid-template-columns:minmax(0,1fr);justify-items:center}#body{max-width:416px;width:100%}#side{width:100%}.shots{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body>
+<main><h1>Rooftop Rascal</h1>
+<div id="top"><div id="body"><canvas id="play" width="736" height="896" tabindex="0" role="img" aria-label="The game. Tap to jump, swipe left or right to change lanes, swipe down to slide. Or use the arrow keys."></canvas></div>
+<div id="side"><div id="picks"></div>
+<dl><dt>Swipe left, right</dt><dd>Change lanes. There are three.</dd><dt>Tap</dt><dd>Jump. Tap again in the air for a second jump.</dd><dt>Swipe down</dt><dd>Slide under washing, or drop fast from a jump.</dd><dt>Keys</dt><dd>Arrow keys, and space to jump.</dd></dl></div></div></main>
+<section><div><h2>What the cat meets</h2><div class="shots" id="shots"></div></div></section>
+<script src="render.js"></script><script src="textures.js"></script><script src="cat.js"></script><script src="game.js"></script><script src="city.js"></script>
+<script>{
+const $ = i => document.getElementById(i), play = $('play'), calm = matchMedia('(prefers-reduced-motion: reduce)'), views = [2, 1.5, 1.25, 1].map(k => new View(k)), view = views[0], small = new View(1);
+let mood = MOODS[0], game = new Game(7); game.t = 1;
+const KINDS = [['run', 'Chimneys to dodge or hop', 3], ['leap', 'Gaps between the houses', 9], ['duck', 'Washing to slide under', 5], ['birds', 'Pigeons to scare off', 4]], at = {};
+for (const [k, , s] of KINDS) at[k] = playTo(MOMENTS[k], s);
+$('picks').innerHTML = MOODS.map(m => `<button type="button" data-id="${m.id}" aria-pressed="false"><canvas width="368" height="448" aria-hidden="true"></canvas><span><b>${m.name}</b>${m.about}</span></button>`).join('');
+$('shots').innerHTML = KINDS.map(([k, t]) => `<figure><canvas width="736" height="896" data-k="${k}" role="img" aria-label="${t}"></canvas><figcaption>${t}</figcaption></figure>`).join('');
+const stills = () => { for (const c of $('shots').querySelectorAll('canvas')) show(view, at[c.dataset.k], mood, c); }, thumbs = () => MOODS.forEach((m, i) => show(small, at.run, m, $('picks').children[i].querySelector('canvas')));
+const pick = m => { mood = m; document.documentElement.dataset.mood = m.id; for (const b of $('picks').children) b.setAttribute('aria-pressed', b.dataset.id === m.id); stills(); try { localStorage.mood3d = m.id; } catch {} };
+for (const b of $('picks').children) b.onclick = () => pick(MOODS.find(m => m.id === b.dataset.id));
+let saved; try { saved = localStorage.mood3d; } catch {} thumbs(); pick(MOODS.find(m => m.id === saved) || mood);
+Promise.all(['20px "Lilita One"', '20px Yellowtail', '600 20px Figtree'].map(f => document.fonts.load(f, 'Rooftop Rascal 0'))).then(() => { thumbs(); stills(); }, () => {});
+let p0 = null, used;
+play.onpointerdown = e => { play.setPointerCapture(e.pointerId); p0 = [e.clientX, e.clientY]; used = false; };
+play.onpointermove = e => { if (!p0) return; const x = e.clientX - p0[0], y = e.clientY - p0[1]; if (Math.max(Math.abs(x), Math.abs(y)) < 24) return; if (!used || Math.abs(x) > 60) { if (Math.abs(x) > Math.abs(y)) game.move(Math.sign(x)); else if (!used) y > 0 ? game.down() : game.jump(); else return; used = true; p0 = [e.clientX, e.clientY]; } };
+play.onpointerup = () => { if (p0 && !used) game.tap(); p0 = null; }; play.onpointercancel = () => { p0 = null; };
+addEventListener('keydown', e => { if (e.target.closest?.('button') && (e.code === 'Space' || e.code === 'Enter')) return; const f = { Space: () => game.tap(), ArrowUp: () => game.tap(), ArrowDown: () => game.down(), ArrowLeft: () => game.move(-1), ArrowRight: () => game.move(1) }[e.code]; if (f) { e.preventDefault(); if (!e.repeat) f(); } });
+let was = 0, on = true, size = 0, slow = 0, seen = 0; const live = () => { const v = views[size]; if (play.width !== v.w) { play.width = v.w; play.height = v.h; } const t = performance.now(); show(v, game, mood, play); slow += performance.now() - t; if (++seen === 24) { if (slow / 24 > 13 && size < 3) size++; slow = seen = 0; } }; // a slower computer gets a coarser picture instead of a slower game
+ new IntersectionObserver(v => { on = v[0].isIntersecting; }).observe(play);
+const frame = n => { const dt = Math.min(.05, (n - was) / 1000); was = n; if (on) { const idle = game.state === 'title' || game.state === 'over'; if (!idle || !calm.matches || game.state === 'over') { game.step(dt / 2); game.step(dt / 2); } live(); } requestAnimationFrame(frame); }; requestAnimationFrame(frame);
+window.demo = { get game() { return game; }, get size() { return views[size].k; }, pick };
+}</script></body></html>
