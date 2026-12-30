@@ -67,3 +67,14 @@ F 3
 U
 F 30
 P used
+# between runs, a swipe up leaves the game
+D 184 250
+F 3
+U
+F 900
+P over2
+D 184 430
+M 184 200 120
+U
+F 60
+P left

@@ -1,5 +1,4 @@
 #include "r3d.h"
-#include <stdatomic.h>
 #include <string.h>
 
 #define NEAR .5f
@@ -22,12 +21,24 @@ uint8_t fog_rgb[3];
 static ctx_t ctx[2];
 static struct { const uint8_t *img; const uint16_t *pal, *ground; int w, h, ox, oy; } sky;
 static const uint8_t *spot;
-static uint16_t work[2][184 * (BAND + 1) * 2] __attribute__((aligned(16))); // depth of a band, and for the coarser sizes also its colours
+static APP_SLOW uint16_t work[2][184 * (BAND + 1) * 2] __attribute__((aligned(16))); // depth of a band, and its colours where the launcher's strip has no room for them. Too large for the fast memory: next to Wi-Fi there may be none, and then nothing of the app would be in it
 static struct { uint32_t frame; int band; } kept[2];
 static uint32_t frame;
 static struct { int n; void (*run)(ctx_t *, int); } job;
 static struct { uint32_t frame, shapes, all; } spent[2]; // each core has a clock of its own
-static atomic_int job_next, job_done;
+static volatile int job_next, job_done[2], job_wants[2], job_turn;
+static int next_job(int me) // takes turns by Peterson's rule, as the processor's own way to do this does not work in slow memory
+{
+    job_wants[me] = 1; job_turn = !me;
+    __sync_synchronize();
+    while (job_wants[!me] && job_turn == !me) {}
+    const int i = job_next;
+    job_next = i + 1;
+    __sync_synchronize();
+    job_wants[me] = 0;
+    return i;
+}
+static inline bool jobs_open(void) { return job_done[0] + job_done[1] < job.n; }
 
 float haze(float z) { float f = clampf((z - 12) * (1 / 46.f), 0, 1); return f * (2 - f); }
 uint16_t rgb16(float r, float g, float b)
@@ -65,15 +76,8 @@ void r3d_begin(int jobs, void (*run)(ctx_t *, int))
     for (int i = 0; i < 2; i++) { ctx[i].used = 0; ctx[i].nnode = ctx[i].count = 0; memset(ctx[i].head, 255, sizeof ctx[i].head); }
     job.n = jobs; job.run = run;
     frame++;
-#ifdef __XTENSA__
-    if ((uintptr_t)&job_next - 0x3FC80000u >= 0x80000u) { // in slow memory the cores cannot share the work: one does it all, now
-        for (int i = 0; i < jobs; i++) run(&ctx[0], i);
-        job.n = 0;
-        return;
-    }
-#endif
-    atomic_store(&job_done, 0);
-    atomic_store(&job_next, 0);
+    job_next = job_done[0] = job_done[1] = job_wants[0] = job_wants[1] = 0;
+    __sync_synchronize();
 }
 void r3d_took(float *s, float *p, int *n)
 {
@@ -390,20 +394,25 @@ void r3d_draw(uint16_t *px, int stride, rect_t c)
     const int me = app_core();
     const uint32_t t0 = cycles();
     if (spent[me].frame != frame) { spent[me].frame = frame; spent[me].shapes = spent[me].all = 0; }
-    if (atomic_load(&job_done) < job.n) { // first the shapes, shared out between the cores
-        for (int i; (i = atomic_fetch_add(&job_next, 1)) < job.n;) { job.run(&ctx[me], i); atomic_fetch_add(&job_done, 1); }
-        while (atomic_load(&job_done) < job.n) {}
+    if (jobs_open()) { // first the shapes, shared out between the cores
+        for (int i; (i = next_job(me)) < job.n;) { job.run(&ctx[me], i); __sync_synchronize(); job_done[me]++; }
+        while (jobs_open()) {}
+        __sync_synchronize();
         spent[me].shapes = cycles() - t0;
     }
     const int sy = SCR_H / cam.h, tall = BAND * sy;
     for (int b = c.y0 / tall; b * tall < c.y1; b++) {
-        const int y0 = MAX(c.y0, b * tall), y1 = MIN(c.y1, (b + 1) * tall);
+        const int y0 = MAX(c.y0, b * tall), y1 = MIN(c.y1, (b + 1) * tall), most = MIN(SCR_H, (b + 1) * tall);
         if (opt.size == SIZE_FULL) { const tile_t t = { px + y0 * stride, stride, c.x0, c.x1, y0, y1, work[me] }; draw_band(b, &t); continue; }
-        uint16_t *tile = work[me] + 184 * (BAND + 1);
         const int from = b * BAND, to = MIN(cam.h, from + BAND + (sy > 1));
-        if (kept[me].frame != frame || kept[me].band != b) { const tile_t t = { tile, 184, 0, 184, from, to, work[me] }; draw_band(b, &t); kept[me].frame = frame; kept[me].band = b; }
+        uint16_t *tile = work[me] + 184 * (BAND + 1), last[2][184] __attribute__((aligned(4)));
+        // the coarse picture and its depth fit into the place of the fine one, which is in fast memory: depth first, colours last, then widened from the top
+        const bool here = c.x0 == 0 && c.x1 == SCR_W && stride == SCR_W && y0 == b * tall && y1 == most && !((uintptr_t)(px + y0 * stride) & 7);
+        if (here) { tile = px + y1 * stride - (to - from) * 184; const tile_t t = { tile, 184, 0, 184, from, to, px + y0 * stride }; draw_band(b, &t); }
+        else if (kept[me].frame != frame || kept[me].band != b) { const tile_t t = { tile, 184, 0, 184, from, to, work[me] }; draw_band(b, &t); kept[me].frame = frame; kept[me].band = b; }
         for (int y = y0; y < y1; y++) {
             const uint16_t *a = tile + (y / sy - from) * 184, *d = sy > 1 && y & 1 && y / 2 + 1 < to ? a + 184 : a;
+            if (here && y == y1 - 1) { const bool two = a != d; memcpy(last[0], a, 368); if (two) memcpy(last[1], d, 368); a = last[0]; d = two ? last[1] : a; } // it would write over itself
             if (c.x0 == 0 && c.x1 == SCR_W && !((uintptr_t)(px + y * stride) & 3)) widen_all((const word_t *)a, (const word_t *)d, (word_t *)(px + y * stride)); else widen(a, d, px + y * stride, c.x0, c.x1);
         }
     }

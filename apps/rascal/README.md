@@ -19,7 +19,7 @@ An endless runner for the memory card: an orange tabby cat runs over the rooftop
 - `app.c`: the screens and the speed test
 - `game.c`: the rules, the roofs that are made up on the way, and the autopilot
 - `city.c`, `cat.c`: what is drawn, and the three moods
-- `r3d.c`: the 3D renderer. Both cores share the shapes, then draw the picture in bands of ten rows with a depth buffer in fast memory
+- `r3d.c`: the 3D renderer. Both cores share the shapes, then draw the picture in bands of ten rows with a depth buffer. At Mid and Low the depth and the coarse picture lie in the launcher's own strip, which is fast memory, so the app itself needs only 2.4 KB of it: next to Wi-Fi there is no room for more
 - `rascal.bin`, `icon.png`: the painted pictures, made by `node assets.js` from the code in `mockup/`
 - `mockup/`: the design, runs in a browser
 - `test.txt`: a walk through the screens for the launcher's `tools/test.c`; `tools/test.c`: draws the game on a PC

@@ -140,7 +140,7 @@ static void view(void)
         button(10, true, false, "Speed test", A_TEST);
         break;
     case PLAY:
-        os->touch(0, 0, SCR_W, SCR_H, A_PLAY, TOUCH_DRAG);
+        os->touch(0, 0, SCR_W, SCR_H, A_PLAY, G.state == OVER ? TOUCH_TAP : TOUCH_DRAG); // between runs a swipe up from the bottom leaves the game, as everywhere else
         if (G.state != OVER) {
             os->print(s, sizeof s, "%d m", game_metres()); text(1, s, 24, 28, FONT_26_6, WHITE, ALIGN_LEFT);
             os->print(s, sizeof s, "%d fish", G.fish); text(3, s, SCR_W - 24, 28, FONT_26_6, WHITE, ALIGN_RIGHT);

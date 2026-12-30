@@ -40,7 +40,7 @@ APP_HOT static void patch(ctx_t *g, int rings, int sides, int which)
     const float n = 1 << T->log2, du = n / sides, dv = n / (rings - 1);
     for (int i = 0; i < rings - 1; i++) for (int k = 0; k < sides; k++) {
         const vert_t *a = &grid[i][k], *b = a + 1, *d = &grid[i + 1][k], *c = d + 1;
-        if (a->nv < -.1f && b->nv < -.1f && c->nv < -.1f && d->nv < -.1f) continue;
+        if (a->nv < 0 && b->nv < 0 && c->nv < 0 && d->nv < 0) continue;
         const float u = k * du, v = i * dv, u2 = u + du - .02f, v2 = v + dv - .02f;
         const v3 p[4] = { a->p, b->p, c->p, d->p };
         const float at[12] = { u, v, a->b, u2, v, b->b, u2, v2, c->b, u, v2, d->b };
