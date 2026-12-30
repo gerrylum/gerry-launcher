@@ -2,10 +2,12 @@
 #pragma once
 #include "r3d.h"
 #define LANE 1.3f
+#define RAMP_L 2.6f // a ramp at the end of a roof, and how high it is
+#define RAMP_H .75f
 #define ROOF_W 2.35f
 #define ROOFS 8
 #define ROWS 8
-#define FISH 44
+#define FISH 50
 #define BIRDS 32
 #define SIDES_N 26
 #define STRINGS 12
@@ -15,7 +17,7 @@ enum { TITLE, RUN, FALL, OVER };
 enum { DUST, SPARK, BIRD };
 typedef struct { float z; uint8_t k[3]; bool wash; uint32_t s; } row_t;
 typedef struct { float x, y, z; bool gone; } thing_t;
-typedef struct { float z, l, y; uint32_t s; int nrows, nfish, nbirds; row_t row[ROWS]; thing_t fish[FISH], bird[BIRDS]; bool plank; int plank_lane; float pz0, pz1, pya, pyb; } roof_t;
+typedef struct { float z, l, y, from; uint32_t s; int ramp;  int nrows, nfish, nbirds; row_t row[ROWS]; thing_t fish[FISH], bird[BIRDS]; bool plank; int plank_lane; float pz0, pz1, pya, pyb; } roof_t;
 typedef struct { float z0, z1, h, d, top; uint32_t s; } house_t;
 typedef struct { float z, a, b; } string_t;
 typedef struct { float x, y, z, vx, vy, vz, a; uint8_t k; } bit_t;
@@ -23,8 +25,8 @@ typedef struct {
     uint32_t seed, r, dice;
     float far; // where the run ended up, for the score
     float z, t, x, y, vy, vx, slide, coyote, buffer, speed, phase, dead, cam_y;
-    int lane, jumps, fish, bonus, state, nroofs, nside[2], nstrings, nbits;
-    bool ground, dive, bonk, immortal, fresh;
+    int lane, jumps, fish, bonus, state, built, nroofs, nside[2], nstrings, nbits;
+    bool ground, dive, soar, bonk, immortal, fresh;
     roof_t roof[ROOFS];
     house_t side[2][SIDES_N];
     string_t string[STRINGS];

@@ -4,6 +4,7 @@ An endless runner for the memory card: an orange tabby cat runs over the rooftop
 
 - Tap or swipe up to jump, and again in the air for a second jump. Swipe left or right to change lanes. Swipe down to slide under washing.
 - A run gets harder the longer it lasts, without end: the cat runs faster, the obstacles come sooner after each other and leave fewer ways through, the gaps get wider and the planks rarer.
+- Some gaps are too long even for two jumps. The roof before them has a ramp with arrows in one lane, and running over it, or jumping there, throws the cat across.
 - The left button on the title screen changes the light: Moonlight, Morning or Dusk. The best score, the light and the quality are saved.
 - **Speed test** lets the game play itself for about 25 seconds, once with each way of drawing, and shows a table: frames a second, the longest frame, and the time per frame for working out the shapes and for painting them, all in milliseconds. The best looking one with at least 37 frames a second is marked. Tap another line to pick that instead. The same numbers go to the serial port.
 

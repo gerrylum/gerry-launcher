@@ -1,6 +1,6 @@
 // The city around the cat, in three moods, and the texts on top.
 const X3 = s => s.split(' ').map(hex), oval = (c, x, y, a, b) => { c.beginPath(); c.ellipse(x, y, a, b, 0, 0, TAU); c.fill(); };
-const CAT = { fur: hex('#ff9226'), stripe: hex('#a03c06'), cream: hex('#fff0d6'), ear: hex('#f4a493'), eye: hex('#d8f05a'), nose: hex('#e2685f'), line: hex('#25110a') };
+const CAT = { fur: hex('#ff9226'), stripe: hex('#a03c06'), light: hex('#ffa03c'), ear: hex('#f4a493'), eye: hex('#d8f05a'), nose: hex('#e2685f'), line: hex('#25110a') };
 const MOODS = [
   { id: 'moon', name: 'Moonlight', logo: '53px Yellowtail', share: .42, glowK: 1.45, wallK: 2.1, glass: [120, 140, 200], path: [90, 120, 210], face: 'Figtree', about: 'Straight at a huge moon, over black. The windows and string lights guide the way.',
     sky: ['#000000', '#060b20', '#1c2f63'], haze: '#22366e', far: ['#141f47', '#0d1636'], lit: ['#f2b14c', '#c98f3e', '#86a3e6'], stars: 1, orb: { y: 104, r: 66, col: '#f4f0db', spot: '#dcd8c4', glow: '120,150,220' },

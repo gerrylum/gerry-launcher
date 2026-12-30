@@ -15,7 +15,7 @@ function cat3(v, po, pal, at) { // at: {x, y, z, yaw, s}
     const e = V3.unit(V3.sub(cam, w[0])), nv = V3.dot(n, e); if (nv < -.02) return; const d = Math.max(0, V3.dot(n, L.dir)), r = (1 - clamp(nv, 0, 1)) ** 2.2 * clamp(V3.dot(n, L.dir) + .35, 0, 1) * L.rimK;
     const c = [0, 1, 2].map(i => clamp(mix(col[i] * (L.amb[i] + L.dif[i] * d), L.rim[i], r), 0, 255) | 0); v.poly(w.flat(), c[0], c[1], c[2], bias);
   };
-  const ramps = L.ramps || (L.ramps = (() => { const q = new Uint32Array(192); [pal.fur, pal.stripe, pal.cream].forEach((c, m) => { for (let i = 0; i < 64; i++) { const t = i / 63, v = [0, 1, 2].map(j => clamp(t < .72 ? c[j] * mix(L.amb[j] * .5, L.amb[j] + L.dif[j], t / .72) : mix(c[j] * (L.amb[j] + L.dif[j]), L.rim[j], (t - .72) / .28 * .75), 0, 255) | 0); q[m << 6 | i] = 0xff000000 | v[2] << 16 | v[1] << 8 | v[0]; } }); return q; })());
+  const ramps = L.ramps || (L.ramps = (() => { const q = new Uint32Array(192); [pal.fur, pal.stripe, pal.light].forEach((c, m) => { for (let i = 0; i < 64; i++) { const t = i / 63, v = [0, 1, 2].map(j => clamp(t < .72 ? c[j] * mix(L.amb[j] * .5, L.amb[j] + L.dif[j], t / .72) : mix(c[j] * (L.amb[j] + L.dif[j]), L.rim[j], (t - .72) / .28 * .75), 0, 255) | 0); q[m << 6 | i] = 0xff000000 | v[2] << 16 | v[1] << 8 | v[0]; } }); return q; })());
   const flat = V3.unit([L.dir[0], L.dir[1], L.dir[2]]), vert = (p, n) => { const w = world(p), o = world([0, 0, 0]), e = world(n), m = V3.unit(V3.sub(e, o)), nv = V3.dot(m, V3.unit(V3.sub(cam, w))), d = V3.dot(m, flat); return { w, nv, b: 63 * (.2 + .22 * Math.max(0, m[1] * .5 + .5) + .32 * Math.max(0, d) + (1 - clamp(nv, 0, 1)) ** 3 * clamp(d + .4, 0, 1) * .42 * L.rimK) }; };
   const patch = (g, coat) => { const R = g.length - 1, S = g[0].length - 1, n = COATS[coat].n, T = COATS[coat]; for (let i = 0; i < R; i++) for (let k = 0; k < S; k++) { const a = g[i][k], b = g[i][k + 1], c = g[i + 1][k + 1], d = g[i + 1][k]; if (a.nv < -.15 && b.nv < -.15 && c.nv < -.15 && d.nv < -.15) continue; const u = k / S * n, u2 = (k + 1) / S * n - .01, t = i / R * n, t2 = (i + 1) / R * n - .01; tri(v, a, u, t, b, u2, t, c, u2, t2, T, ramps); tri(v, a, u, t, c, u2, t2, d, u, t2, T, ramps); } };
   const tube = (pts, rad, sides, per, coat, wide = 1) => {
@@ -25,7 +25,7 @@ function cat3(v, po, pal, at) { // at: {x, y, z, yaw, s}
   };
   const ball = (o, r, rings, sides, coat) => patch(Array.from({ length: rings + 1 }, (_, i) => Array.from({ length: sides + 1 }, (_, k) => { const a = clamp(i / rings, .02, .98) * Math.PI, b = k / sides * TAU, n = [Math.sin(a) * Math.cos(b), Math.sin(a) * Math.sin(b), -Math.cos(a)]; return vert(n.map((q, j) => o[j] + q * r[j]), n.map((q, j) => q / r[j])); })), coat);
   const F = pal.fur, K = pal.stripe;
-  const leg = (x, hip, foot, bend, r) => { let dz = foot[0] - hip[0], dy = foot[1] - hip[1], l = Math.hypot(dz, dy), s = 15.5; if (l > 30.5) { dz *= 30.5 / l; dy *= 30.5 / l; l = 30.5; } const h = Math.sqrt(Math.max(0, s * s - l * l / 4)), kz = hip[0] + dz / 2 - dy / l * h * bend, ky = hip[1] + dy / 2 + dz / l * h * bend, fz = hip[0] + dz, fy = hip[1] + dy; tube([[x * .8, hip[1], hip[0]], [x, ky, kz], [x, fy + 4, fz]], r, 8, 2, 'limb'); ball([x, fy + 3.2, fz + 2], [4.6, 3.4, 6], 4, 7, 'cream'); };
+  const leg = (x, hip, foot, bend, r) => { let dz = foot[0] - hip[0], dy = foot[1] - hip[1], l = Math.hypot(dz, dy), s = 15.5; if (l > 30.5) { dz *= 30.5 / l; dy *= 30.5 / l; l = 30.5; } const h = Math.sqrt(Math.max(0, s * s - l * l / 4)), kz = hip[0] + dz / 2 - dy / l * h * bend, ky = hip[1] + dy / 2 + dz / l * h * bend, fz = hip[0] + dz, fy = hip[1] + dy; tube([[x * .8, hip[1], hip[0]], [x, ky, kz], [x, fy + 4, fz]], r, 8, 2, 'limb'); ball([x, fy + 3.2, fz + 2], [4.6, 3.4, 6], 4, 7, 'plain'); };
   const head = (o, turn = 0, nod = 0) => {
     const T = p => { const a = p[0] - o[0], b = p[1] - o[1], c = p[2] - o[2], b2 = b * Math.cos(nod) + c * Math.sin(nod), c2 = c * Math.cos(nod) - b * Math.sin(nod); return [o[0] + a * Math.cos(turn) + c2 * Math.sin(turn), o[1] + b2, o[2] + c2 * Math.cos(turn) - a * Math.sin(turn)]; };
     const base = face; const F3 = (p, c, m, b) => base(p.map(T), c, T(m), b);
@@ -37,7 +37,7 @@ function cat3(v, po, pal, at) { // at: {x, y, z, yaw, s}
       const disc = (x, y, z, rx, ry, col, bi) => F3(Array.from({ length: 10 }, (_, i) => { const t = i / 10 * TAU, dx = Math.cos(t) * rx; return at(x + dx, y + Math.sin(t) * ry, z - dx * .5); }), col, o, bi);
       if (po.shut) disc(6.2, 1, 12, 3.6, .7, pal.line, 1.012); else { disc(6.2, 1.4, 11.9, 3.9, 4.3, pal.eye, 1.01); disc(6, 1.2, 12.1, 2.2, 3.7, pal.line, 1.014); disc(6.9, 3, 12.3, 1, 1.2, [255, 255, 255], 1.018); }
     }
-    const z = o[2]; for (const s of [-1, 1]) { const m = [o[0] + s * 3.4, o[1] - 5.4, z + 10.5]; const rr = [4.6, 3.8, 4.4]; ball(T(m), rr, 6, 10, 'cream'); }
+    const z = o[2]; for (const s of [-1, 1]) { const m = [o[0] + s * 3.4, o[1] - 5.4, z + 10.5]; const rr = [4.6, 3.8, 4.4]; ball(T(m), rr, 6, 10, 'plain'); }
     { const Q = [235, 238, 250]; if (po.k === 'sit') for (const s of [-1, 1]) for (const a of [-1.4, 0, 1.4]) F3([[o[0] + s * 5, o[1] - 4.6 + a * .5, z + 13.4], [o[0] + s * 5, o[1] - 5.1 + a * .5, z + 13.4], [o[0] + s * 23, o[1] - 3.6 + a * 3, z + 7]], Q, [o[0] + s * 5, o[1] - 5, z + 8], 1.01); }
     F3([[o[0] - 2.4, o[1] - 1.4, z + 14.6], [o[0] + 2.4, o[1] - 1.4, z + 14.6], [o[0], o[1] - 4.2, z + 15.6]], pal.nose, o, 1.02);
   };
@@ -45,7 +45,7 @@ function cat3(v, po, pal, at) { // at: {x, y, z, yaw, s}
   if (po.k === 'sit') {
     const w = Math.sin(t * 1.7) * 5; tube([[0, 7, -16], [16, 4, -20], [27 + w * .3, 4, -8], [30 + w, 6 + Math.abs(w) * .4, 8]], [5.4, 5, 4.6, 3.8], 8, 3, 'tail');
     tube([[0, 13, -8], [0, 25, -5], [0, 38, 3], [0, 47, 8]], [14.5, 14, 11.5, 9], 14, 3, 'sit');
-    ball([0, 30, 7], [7.5, 13, 8], 7, 10, 'cream'); for (const s of [-1, 1]) { ball([s * 11, 11, -3], [8, 11.5, 13], 7, 10, 'thigh'); ball([s * 12, 3.4, 9], [5, 3.6, 7], 4, 7, 'cream'); tube([[s * 5.4, 28, 7], [s * 6, 14, 10], [s * 6, 4, 10]], [6, 4.8, 4.2], 8, 2, 'limb'); ball([s * 6, 3.4, 12], [5, 3.6, 6.4], 4, 7, 'cream'); }
+    ball([0, 30, 7], [7.5, 13, 8], 7, 10, 'thigh'); for (const s of [-1, 1]) { ball([s * 11, 11, -3], [8, 11.5, 13], 7, 10, 'thigh'); ball([s * 12, 3.4, 9], [5, 3.6, 7], 4, 7, 'plain'); tube([[s * 5.4, 28, 7], [s * 6, 14, 10], [s * 6, 4, 10]], [6, 4.8, 4.2], 8, 2, 'limb'); ball([s * 6, 3.4, 12], [5, 3.6, 6.4], 4, 7, 'plain'); }
     head([0, 57 + Math.sin(t * 1.7) * .5, 11], po.turn || 0, 0); return;
   }
   const c = Math.cos(po.p * TAU), wag = (q, d) => Math.sin((po.p + q) * TAU) * d; let arch = 0, dy = 0, h = [44, 36], feet, tl, side = 1;

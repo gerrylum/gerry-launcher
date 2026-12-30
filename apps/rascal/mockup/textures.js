@@ -36,12 +36,12 @@ function mats(m) { // tint, light and haze worked out once for each use
   return (c, k) => { const id = c.pic + c.map(v => v | 0) + k; let q = all.get(id); if (q) return q; const t = PICS[c.pic], L = k === 'self' ? [1, 1, 1] : m.light[k], fog = hex(m.haze), lut = new Uint32Array(2048); for (let l = 0; l < 32; l++) { const f = l / 31.5 * (k === 'self' ? .7 : 1); for (let i = 0; i < t.pal.length; i++) { const v = [0, 1, 2].map(j => clamp(mix(t.pal[i][j] * c[j] / 200 * L[j], fog[j], f), 0, 255) | 0); lut[l << 6 | i] = 0xff000000 | v[2] << 16 | v[1] << 8 | v[0]; } } all.set(id, q = { t, lut }); return q; };
 }
 const pic = (name, col) => Object.assign([...col], { pic: name });
-// fur: the upper half of each byte is the colour (0 orange, 1 stripe, 2 cream), the lower half how rough
+// fur: the upper half of each byte is the colour (0 orange, 1 stripe, 2 a little lighter), the lower half how rough
 function coat(n, f) { const d = new Uint8Array(n * n), r = rng(9), h = Array.from({ length: n * n }, r), at = (x, y) => h[(y & n - 1) * n + (x & n - 1)]; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let a = 0; for (let i = 0; i < 6; i++) a += at(x, y + i); const w = (at(x, y >> 2) - .5) * .07; d[y * n + x] = f(x / n, y / n + w, at(x >> 1, y >> 2)) << 4 | clamp(8 + (a / 6 - .5) * 22, 0, 15) | 0; } return { n, s: Math.log2(n), d }; }
 const wave = (v, k, w) => ((v * k) % 1 + 1) % 1 < w; // across u: 0 and 1 are the right side, .25 the belly, .75 the back
 const COATS = {
-  body: coat(128, (u, v, q) => { const b = Math.abs(((u + .75) % 1) - .5) * 2, s = b * .1; return b > .8 + q * .06 ? 2 : b < .07 && v < .9 ? 1 : b < .7 && wave(v + s * .8, 7, .42 - b * .36) ? 1 : 0; }),
-  limb: coat(64, (u, v) => wave(v, 4, .3) && v < .85 ? 1 : 0), tail: coat(64, (u, v) => v > .86 || wave(v, 6, .38) ? 1 : 0), cream: coat(32, () => 2),
-  sit: coat(128, (u, v) => { const b = Math.abs(((u + .75) % 1) - .5) * 2; return b < .07 ? 1 : b < .75 && wave(v + b * .1, 6, .4 - b * .36) ? 1 : 0; }), thigh: coat(64, (u, v) => wave(v + Math.abs(u - .5) * .3, 5, .3) ? 1 : 0),
+  body: coat(128, (u, v, q) => { const b = Math.abs(((u + .75) % 1) - .5) * 2, s = b * .1; return b < .07 && v < .9 || wave(v + s * .8, 7, .42 - b * .22) ? 1 : 0; }),
+  limb: coat(64, (u, v) => wave(v, 4, .3) && v < .85 ? 1 : 0), tail: coat(64, (u, v) => v > .86 || wave(v, 6, .38) ? 1 : 0), plain: coat(32, () => 2),
+  sit: coat(128, (u, v) => { const b = Math.abs(((u + .75) % 1) - .5) * 2; return b < .07 ? 1 : wave(v + b * .1, 6, .4 - b * .2) ? 1 : 0; }), thigh: coat(64, (u, v) => wave(v + Math.abs(u - .5) * .3, 5, .3) ? 1 : 0),
   head: coat(128, (u, v, q) => { const b = (((u - .25) % 1) + 1.5) % 1 - .5, a = Math.abs(b); if (v > .66 && a > .27 + (1 - v) * .3) return 2; if (v > .06 && v < .86 && (a < .018 || Math.abs(a - .065) < .02 || v < .6 && Math.abs(a - .125) < .016)) return 1; return v > .3 && v < .74 && (Math.abs(a - .27 + (v - .5) * .1) < .014 || Math.abs(a - .33 + (v - .5) * .1) < .013) ? 1 : 0; })
 };

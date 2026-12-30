@@ -243,6 +243,13 @@ static void deck(ctx_t *g, const roof_t *b) // one roof to run on, and what stan
         shape_tex(g, (v3[]){ V(x - .5f, a, b->pz0), V(x + .5f, a, b->pz0), V(x + .5f, c, b->pz1), V(x - .5f, c, b->pz1) }, (float[]){ 0, 0, 63.9f, 0, 63.9f, (b->pz1 - b->pz0) * q, 0, (b->pz1 - b->pz0) * q }, 4, &mat.wood[0], 6);
     }
     if (ez < cz + .5f) return;
+    if (b->ramp >= 0 && ez < far) { // boards that rise to the edge, with arrows on them
+        const float x = lane_x(b->ramp), z = MAX(ez - RAMP_L, cz + .5f), q = mat.wood[0].t->per, up = RAMP_H / RAMP_L, lo = y + .02f + (z - ez + RAMP_L) * up, hi = y + .02f + RAMP_H;
+        for (int s = -1; s < 2; s += 2) flat(g, (v3[]){ V(x + s * .6f, lo, z), V(x + s * .6f, y, z), V(x + s * .6f, y, ez), V(x + s * .6f, hi, ez) }, 4, &M->wood, .55f, ONE, 5);
+        shape_tex(g, (v3[]){ V(x - .6f, lo, z), V(x + .6f, lo, z), V(x + .6f, hi, ez), V(x - .6f, hi, ez) }, (float[]){ 0, 0, 63.9f, 0, 63.9f, (ez - z) * q, 0, (ez - z) * q }, 4, &mat.wood[0], 6);
+        #define ON(dx, a) V(x + (dx), y + .04f + (a) * up, ez - RAMP_L + (a))
+        for (float a = .25f; a < 2; a += .75f) if (ez - RAMP_L + a > cz + .5f) for (int s = -1; s < 2; s += 2) flat(g, (v3[]){ ON(0, a + .4f), ON(s * .42f, a), ON(s * .42f, a + .25f), ON(0, a + .65f) }, 4, &M->bulb[0], 1, ONE, 9);
+    }
     for (int s = -1; s < 2; s += 2) { // low walls along both edges
         const float x = s * ROOF_W;
         box(g, BOX(x - .1f, x + .1f, y - .1f, y + .26f, b->z, ez), mat.stone, 0, 0, B_ALL, 2);
@@ -250,9 +257,10 @@ static void deck(ctx_t *g, const roof_t *b) // one roof to run on, and what stan
     const float q = tex[T_SLATE + kind].per, from = MAX(b->z, cz + .5f), o = from - b->z, u = ROOF_W * q; // only what is in front of the camera, so that the numbers stay small
     shape_tex(g, (v3[]){ V(-ROOF_W, y, from), V(ROOF_W, y, from), V(ROOF_W, y, ez), V(-ROOF_W, y, ez) }, (float[]){ -u, -o * q, u, -o * q, u, -b->l * q, -u, -b->l * q }, 4, &mat.deck[kind], 0);
     if (b->z > cz + .5f) {
-        const float t = y - .1f, e = t - 4 * CELL_H, u0 = (b->s & 3) * 128, v0 = (b->s >> 3 & 3) * 128; // three windows wide
+        const int n = b->z - b->from > 11 ? 8 : 4; // storeys: more of them show across a long gap
+        const float t = y - .1f, e = t - n * CELL_H, u0 = (b->s & 3) * 128, v0 = (b->s >> 3 & 3) * 128; // three windows wide
         box(g, BOX(-ROOF_W - .1f, ROOF_W + .1f, y - .28f, y + .02f, b->z - .1f, b->z + .18f), mat.stone, 0, 0, B_ALL, 3);
-        shape_tex(g, (v3[]){ V(-ROOF_W, e, b->z), V(ROOF_W, e, b->z), V(ROOF_W, t, b->z), V(-ROOF_W, t, b->z) }, (float[]){ u0, v0 + 512, u0 + 384, v0 + 512, u0 + 384, v0, u0, v0 }, 4, &mat.wall[4 + kind][FRONT], 0);
+        shape_tex(g, (v3[]){ V(-ROOF_W, e, b->z), V(ROOF_W, e, b->z), V(ROOF_W, t, b->z), V(-ROOF_W, t, b->z) }, (float[]){ u0, v0 + n * 128, u0 + 384, v0 + n * 128, u0 + 384, v0, u0, v0 }, 4, &mat.wall[4 + kind][FRONT], 0);
     }
     flat(g, (v3[]){ V(-ROOF_W, y, ez - .22f), V(ROOF_W, y, ez - .22f), V(ROOF_W, y, ez), V(-ROOF_W, y, ez) }, 4, &M->edge, 1, M->light[TOP], 4);
     for (float z = b->z + 1.5f * (int)((MAX(b->z, cz + 1) - b->z) / 1.5f); z < MIN(ez - .8f, cz + 20); z += 1.5f) if (z > cz + .5f) for (int s = -1; s < 2; s += 2) flat(g, (v3[]){ V(s * .65f - .02f, y, z), V(s * .65f + .02f, y, z), V(s * .65f + .02f, y, z + .75f), V(s * .65f - .02f, y, z + .75f) }, 4, &M->edge, .72f, M->light[TOP], 3);
@@ -342,7 +350,7 @@ void scene_draw(void)
     for (int i = 0; !now && i < G.nroofs; i++) if (G.roof[i].z > at.z) now = &G.roof[i];
     if (!now) now = &G.roof[0];
     static float was;
-    const float aim = rest ? at.y : mixf(now->y, G.y, .35f), dt = clampf(G.t - was, 0, 1);
+    const float aim = rest ? at.y : mixf(now->y, G.y, G.soar ? .75f : .35f), dt = clampf(G.t - was, 0, 1);
     was = G.t;
     if (G.fresh) { G.fresh = false; G.cam_y = aim; } else G.cam_y += (aim - G.cam_y) * MIN(1, dt * 7);
     float e = rest ? 0 : clampf(G.t / .7f, 0, 1);

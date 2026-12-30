@@ -8,7 +8,7 @@ void scene_mood(int m);
 const char *scene_name(int m);
 void scene_draw(void);        // plans the next picture of the game
 const uint16_t *scene_logo(int *w, int *h, const uint8_t **alpha);
-enum { COAT_BODY, COAT_HEAD, COAT_SIT, COAT_LIMB, COAT_TAIL, COAT_THIGH, COAT_CREAM, COATS };
+enum { COAT_BODY, COAT_HEAD, COAT_SIT, COAT_LIMB, COAT_TAIL, COAT_THIGH, COAT_PLAIN, COATS };
 extern coat_t coat[COATS];
 extern uint16_t fur[3 * 64];
 

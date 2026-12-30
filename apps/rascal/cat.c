@@ -9,7 +9,7 @@ static const int COUNT[3] = { 7, 10, 14 };
 APP_SLOW uint16_t fur[3 * 64];
 static light_t L;
 static struct { v3 at; float s, cy, sy, ct, st, lean; const pose_t *po; } C;
-static const float FUR[3][3] = { { 255, 146, 38 }, { 160, 60, 6 }, { 255, 240, 214 } };
+static const float FUR[3][3] = { { 255, 146, 38 }, { 160, 60, 6 }, { 255, 160, 60 } };
 
 void cat_colours(const light_t *l)
 {
@@ -134,7 +134,7 @@ static void head(ctx_t *g, v3 o, float turn, float nod)
         face(g, q, 3, INNER, m, 8);
         if (C.po->shut) disc(g, s, 6.2f, 1, 12, 3.6f, .7f, LINE, 60);
         else { disc(g, s, 6.2f, 1.4f, 11.9f, 3.9f, 4.3f, EYE, 50); disc(g, s, 6, 1.2f, 12.1f, 2.2f, 3.7f, LINE, 62); disc(g, s, 6.9f, 3, 12.3f, 1, 1.2f, WHITE, 74); }
-        ball(g, EAR_AT(3.4f, -5.4f, 10.5f), V(4.6f, 3.8f, 4.4f), 4, 0, COAT_CREAM, true);
+        ball(g, EAR_AT(3.4f, -5.4f, 10.5f), V(4.6f, 3.8f, 4.4f), 4, 0, COAT_PLAIN, true);
         for (int i = -1; i < 2; i++) face(g, (v3[]){ EAR_AT(5, -4.6f + i * .7f, 13.4f), EAR_AT(5, -5.2f + i * .7f, 13.4f), EAR_AT(23, -3.6f + i * 4.2f, 7) }, 3, HAIR, EAR_AT(5, -5, 8), 30);
     }
     if (front) face(g, (v3[]){ V(o.x - 2.4f, o.y - 1.4f, o.z + 14.6f), V(o.x + 2.4f, o.y - 1.4f, o.z + 14.6f), V(o.x, o.y - 4.2f, o.z + 15.6f) }, 3, NOSE, o, 80);
@@ -146,7 +146,7 @@ static void leg(ctx_t *g, float x, float hz, float hy, float fz, float fy, float
     const float q = rsqrt(l2 + .01f), h2 = 15.5f * 15.5f - l2 * .25f, h = h2 > .01f ? h2 * rsqrt(h2) : 0;
     fz = hz + dz; fy = hy + dy;
     tube(g, (v3[]){ V(x * .8f, hy, hz), V(x, hy + dy / 2 + dz * q * h * bend, hz + dz / 2 - dy * q * h * bend), V(x, fy + 4, fz) }, r, 3, 2, 0, COAT_LIMB, 1);
-    ball(g, V(x, fy + 3.2f, fz + 2), V(4.6f, 3.4f, 6), 3, 0, COAT_CREAM, false);
+    ball(g, V(x, fy + 3.2f, fz + 2), V(4.6f, 3.4f, 6), 3, 0, COAT_PLAIN, false);
 }
 void cat_draw(ctx_t *g, const pose_t *po, v3 at, float yaw, float size)
 {
@@ -156,10 +156,10 @@ void cat_draw(ctx_t *g, const pose_t *po, v3 at, float yaw, float size)
         const float w = fsin(t * 1.7f) * 5;
         tube(g, (v3[]){ V(0, 7, -16), V(16, 4, -20), V(27 + w * .3f, 4, -8), V(30 + w, 6 + fabs1(w) * .4f, 8) }, (float[]){ 5.4f, 5, 4.6f, 3.8f }, 4, 3, 0, COAT_TAIL, 1);
         tube(g, (v3[]){ V(0, 13, -8), V(0, 25, -5), V(0, 38, 3), V(0, 47, 8) }, (float[]){ 14.5f, 14, 11.5f, 9 }, 4, 3, 2, COAT_SIT, 1);
-        ball(g, V(0, 30, 7), V(7.5f, 13, 8), 6, 1, COAT_CREAM, false);
+        ball(g, V(0, 30, 7), V(7.5f, 13, 8), 6, 1, COAT_THIGH, false);
         for (int s = -1; s < 2; s += 2) {
-            ball(g, V(s * 11, 11, -3), V(8, 11.5f, 13), 6, 1, COAT_THIGH, false); ball(g, V(s * 12, 3.4f, 9), V(5, 3.6f, 7), 4, 0, COAT_CREAM, false);
-            tube(g, (v3[]){ V(s * 5.4f, 28, 7), V(s * 6, 14, 10), V(s * 6, 4, 10) }, (float[]){ 6, 4.8f, 4.2f }, 3, 2, 0, COAT_LIMB, 1); ball(g, V(s * 6, 3.4f, 12), V(5, 3.6f, 6.4f), 4, 0, COAT_CREAM, false);
+            ball(g, V(s * 11, 11, -3), V(8, 11.5f, 13), 6, 1, COAT_THIGH, false); ball(g, V(s * 12, 3.4f, 9), V(5, 3.6f, 7), 4, 0, COAT_PLAIN, false);
+            tube(g, (v3[]){ V(s * 5.4f, 28, 7), V(s * 6, 14, 10), V(s * 6, 4, 10) }, (float[]){ 6, 4.8f, 4.2f }, 3, 2, 0, COAT_LIMB, 1); ball(g, V(s * 6, 3.4f, 12), V(5, 3.6f, 6.4f), 4, 0, COAT_PLAIN, false);
         }
         head(g, V(0, 57 + fsin(t * 1.7f) * .5f, 11), po->turn, 0);
         return;

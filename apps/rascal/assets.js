@@ -24,7 +24,7 @@ const inPage = async () => {
   const PATTERN = [[0, 1, 0, 3], [2, 0, 0, 1], [0, 3, 1, 0], [0, 0, 2, 0]], T = [];
   const add = (c, per, least) => T.push(pack(c, per, least)); add(flat(brick), 128 / 1.75); add(seven(mix4('base'), mix4('own'), mix4('plain')), 128 / 1.75, 16);
   for (const k of ['slate', 'metal', 'gravel']) add(flat(fit(canvases[k].c, 128)), canvases[k].per / 2); for (const k of ['stone', 'wood']) add(flat(fit(canvases[k].c, 64)), canvases[k].per / 2);
-  const coats = ['body', 'head', 'sit', 'limb', 'tail', 'thigh', 'cream'].map(k => ({ n: COATS[k].n, bytes: [...COATS[k].d] }));
+  const coats = ['body', 'head', 'sit', 'limb', 'tail', 'thigh', 'plain'].map(k => ({ n: COATS[k].n, bytes: [...COATS[k].d] }));
   await Promise.all(['50px Yellowtail', '20px "Lilita One"'].map(f => document.fonts.load(f, 'Rooftop Rascal')));
   const five = d => { const o = []; for (let i = 0; i < d.length; i += 4) { const v = Math.min(31, d[i] + 4 >> 3) << 11 | Math.min(63, d[i + 1] + 2 >> 2) << 5 | Math.min(31, d[i + 2] + 4 >> 3); o.push(v & 255, v >> 8); } return o; };
   const skies = MOODS.map(m => { // 256 colours, with a little noise so that the steps do not show
