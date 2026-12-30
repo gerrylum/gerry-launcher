@@ -111,6 +111,11 @@ end:
 }
 
 /* ---------- which apps are there ---------- */
+void card_measure(void)
+{
+    uint64_t size, left;
+    free_mb = esp_vfs_fat_info(SD_PATH, &size, &left) == ESP_OK ? (int)(left / 1000000) : -1;
+}
 static void bad(shelf_t *s, const char *file, const char *why)
 {
     ESP_LOGW(TAG, "%s: %s", file, why);
@@ -180,9 +185,7 @@ static void look(void)
     next = s; next_icons = icons;
     fresh = true;
     xSemaphoreGive(lock);
-    free_mb = -1;
-    uint64_t size, left;
-    if (s.state == CARD_READY && esp_vfs_fat_info(SD_PATH, &size, &left) == ESP_OK) free_mb = left / 1000000; // may take a second, so it comes last
+    if (s.state == CARD_READY) card_measure(); else free_mb = -1; // may take a second, so it comes last
 }
 int card_free_mb(void) { return free_mb; }
 bool card_read(shelf_t *out)
@@ -247,6 +250,7 @@ static void task(void *arg)
 }
 void card_start(void)
 {
+    sd_start();
     lock = xSemaphoreCreateMutex();
     orders = xQueueCreate(8, sizeof(order_t));
     xTaskCreatePinnedToCore(task, "card", 4096, NULL, 3, NULL, 1);

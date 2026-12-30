@@ -37,6 +37,9 @@ talk_t talk;
 char ui_server[TALK_SERVER];
 bool ui_anywhere;
 void (*ui_talk)(int what);
+EXT_RAM_BSS_ATTR rec_t rec;
+EXT_RAM_BSS_ATTR tapes_t tapes;
+void (*ui_tape)(const tape_order_t *o);
 static void ask(int cmd, const char *a, const char *b) { if (ui_net) ui_net(cmd, a, b); }
 
 /* ---------- assets ---------- */
@@ -111,7 +114,7 @@ static struct {
     int app, wall;
     float bri, vol, song, song_dt;
     double now;
-    bool play, rec;
+    bool play;
     int page, list_from; // page within an app; first network shown
     char joining[33];
     uint8_t on, lamps; // bits: wi-fi, nothing, sounds
@@ -122,7 +125,7 @@ static struct {
     bool cleared;
 } st = { .dim = 1, .off = 1, .off_usb = 1, .raise = true, .look = true, .app = -1, .bri = .8f, .vol = .55f, .song = 74, .play = true, .on = 5, .lamps = 5 };
 static struct { bool on; int wall; float x, y, r; } spread_;
-enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD, P_SCREEN, P_SOUND, P_TIME, P_ZONE, P_APPS, P_APP, P_UPDATE, P_ABOUT, P_ERASE, P_NAME, PAGES };
+enum { P_MAIN, P_CLOCK, P_WIFI, P_NETWORK, P_KEYS, P_TOWNS, P_CARD, P_SCREEN, P_SOUND, P_TIME, P_ZONE, P_APPS, P_APP, P_UPDATE, P_ABOUT, P_ERASE, P_NAME, P_TAPE, PAGES };
 // the apps on the card, and the one of them that is in memory
 EXT_RAM_BSS_ATTR static shelf_t shelf;
 enum { RUN_NONE, RUN_LOADING, RUN_PREPARING, RUN_READY, RUN_FAILED };
@@ -172,6 +175,18 @@ static struct {
     double lap[MAX_LAPS];      // the time at the end of each
 } tm = { .set = { 0, 5, 0 } };
 
+/* the recorder; its screens are further down too */
+enum { WAVE = 28 };
+static struct {
+    char file[TAPE_NAME];      // the recording whose page is open
+    int spot, turn, beat;      // where it plays, in ms; the number of the last order to play it
+    bool plays, held;          // it was told to play; a finger moves the spot
+    double asked, said;        // when "Delete" was tapped the first time; since when what went wrong is shown
+    const char *why, *old;     // old: it was shown long enough
+    float wave[WAVE];          // how loud it was, the last one is now
+} vr;
+static bool recording(void) { return rec.state == TAPE_STARTS || rec.state == TAPE_RECORDS; }
+
 static void springs_init(void)
 {
     S.sheet = (spring_t)SPRING(0, 230, 23); S.ctl = (spring_t)SPRING(0, 250, 24); S.card = (spring_t)SPRING(1, 300, 29);
@@ -204,7 +219,7 @@ static bool step(float dt)
 
 /* ---------- display list ---------- */
 enum { DG0 = 1, DATE = DG0 + 5, CARD0, DOT0 = CARD0 + 4, C0 = DOT0 + 4, SHEET = C0 + 24, IC0, IL0 = IC0 + MAX_APPS, CTL = IL0 + MAX_APPS, BR, VO = BR + 3, SB = VO + 3,
-       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, BAR, NOTE, NOTEB, SOON, SOON_T = SOON + 2, ALARM = SOON_T + 8, STEPS = ALARM + 14, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
+       TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, APPR, BAR, NOTE, NOTEB, SOON, SOON_T = SOON + 2, ALARM = SOON_T + 8, STEPS = ALARM + 14, SKY = STEPS + 2, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
 enum { MAX_IDS = 336 };
 _Static_assert((int)V0_END <= (int)MAX_IDS, "ids");
 #define MAX_ITEMS 200
@@ -315,7 +330,7 @@ static void digit(int id, int d, float x, float y)
 enum { H_NONE, H_APP, H_TOGGLE, H_BRIGHT, H_VOLUME, H_SEEK, H_PLAY, H_RESTART, H_LAMP, H_REC, H_WALL, H_CLOCK, H_UP, H_DN, H_DAY, H_MONTH, H_YEAR, H_DONE,
        H_BACK, H_KEY, H_WIFI, H_SCAN, H_MORE, H_AP, H_JOIN, H_FORGET, H_TOWN, H_PLACE, H_UNIT, H_CARD, H_LOOK, H_OWN, H_OWN_DRAG,
        H_PAGE, H_DIM, H_OFF, H_OFF_USB, H_RAISE, H_TWELVE, H_DEGREES, H_ZONE, H_TEST, H_ARRANGE, H_SHOW, H_SHIFT, H_CLEAR, H_CHECK, H_UPDATE, H_STOP, H_DAILY, H_SYSTEM, H_TALK, H_REPLAY, H_SERVER,
-       H_TAB, H_WHEEL, H_PRESET, H_START, H_NEW, H_LIST, H_ONE, H_PAUSE, H_CANCEL, H_MINUTE, H_NAME, H_NAMED, H_SPELL, H_GO, H_LAP, H_AGAIN, H_SILENT, H_SOON };
+       H_TAB, H_WHEEL, H_PRESET, H_START, H_NEW, H_LIST, H_ONE, H_PAUSE, H_CANCEL, H_MINUTE, H_NAME, H_NAMED, H_SPELL, H_GO, H_LAP, H_AGAIN, H_SILENT, H_SOON, H_TAPE, H_PLAYS, H_SPOT, H_DELETE };
 typedef struct { float x, y, w, h; int kind, i; float left; } hit_t;
 EXT_RAM_BSS_ATTR static hit_t hits_[48];
 static int nhits;
@@ -324,8 +339,8 @@ static void hit(float x, float y, float w, float h, int kind, int i)
     float a = MAX(y + G.y, G.cy0), b = MIN(y + G.y + h, G.cy1); // what is scrolled away can't be touched
     if (nhits < LEN(hits_) && b > a) hits_[nhits++] = (hit_t){ x + G.x, a, w, b - a, kind, i, G.x };
 }
-static bool quiet(int kind) { return kind == H_WHEEL || kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_KEY || kind == H_OWN_DRAG; } // no lens over these
-static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK; }
+static bool quiet(int kind) { return kind == H_WHEEL || kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_SPOT || kind == H_KEY || kind == H_OWN_DRAG; } // no lens over these
+static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SEEK || kind == H_SPOT; }
 
 /* ---------- screens ---------- */
 static const float CX[3] = { 76, 184, 292 };
@@ -527,7 +542,7 @@ static void home(void)
     G.a = 1 - ramp(p, .05f, .32f); // gone before the icons fade in, which keeps the busiest frames light
     for (int i = first; i < 5; i++) { digit(DG0 + i, T[i], x, 8); x += A[FIRST_DIGIT + T[i]].w - 7; }
     const char *day = DAY[weekday(env.year, env.month, env.day)], *month = MON[env.month - 1];
-    const bool soon = tm.n || tm.on; // then the date makes room for the time left
+    const bool soon = tm.n || tm.on || recording(); // then the date makes room for the time left
     snprintf(s, sizeof s, soon ? "%.3s, %d %.3s" : "%s, %d %s", day, env.day, month);
     text(DATE, s, soon ? 104 : SCR_W / 2, 182, F23_6, WHITE, .92f, 1);
     if (soon) view_soon();
@@ -650,18 +665,6 @@ static void view_lights(void)
         text(V0 + 12 + i, t > .5f ? "On" : "Off", x + 22, y + 121, F20_5, ink, .75f, 0);
         hit(x, y, 156, 146, H_LAMP, i);
     }
-}
-static void view_voice(void)
-{
-    for (int i = 0; i < 17; i++) {
-        float h = 14;
-        if (st.rec) h = 18 + fabsf(sinf((float)fmod(env.wall_s * 5.1 + i * .9, 6.283185307179586)) * sinf((float)fmod(env.wall_s * 2.3 + i * .37, 6.283185307179586))) * 120;
-        rr(V0 + i, 40 + i * 17, 190 - h / 2, 10, h, 5, i % 4 == 1 ? RGB(255, 139, 107) : WHITE, .95f);
-    }
-    rr(V0 + 17, 142, 304, 84, 84, 42, RGB(232, 66, 50), 1);
-    if (st.rec) rr(V0 + 18, 169, 331, 30, 30, 8, WHITE, 1); else rr(V0 + 18, 164, 326, 40, 40, 20, WHITE, 1);
-    hit(130, 292, 108, 108, H_REC, 0);
-    text(V0 + 19, st.rec ? "Listening" : "Tap to record", SCR_W / 2, 276, F22_6, WHITE, .85f, 1);
 }
 static void view_calendar(void)
 {
@@ -1006,14 +1009,14 @@ static void view_towns(void)
     text(V0 + 3, "Weather data by Open-Meteo.com", SCR_W / 2, 412, F20_5, WHITE, .6f, 1);
 }
 /* ---------- settings: pages that scroll ---------- */
-static struct { float at[PAGES + 2], most, low, top; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px. low: where a finger no longer scrolls. top: where it begins. The assistant's text and the laps are the last pages
+static struct { float at[PAGES + 3], most, low, top; int page; bool back; } sc = { .page = -1 }; // most: how far the page can go, in 100 px. low: where a finger no longer scrolls. top: where it begins. The assistant's text, the laps and the recordings are the last pages
 void (*ui_system)(int what);
 void (*ui_clear)(const char *id);
 static const int DIM[4] = { 15, 30, 60, 0 }, OFF[4] = { 60, 120, 300, 600 }, OFF_USB[4] = { 120, 600, 3600, 0 };
 static const uint32_t MINT = RGB(120, 240, 200), PEACH = RGB(255, 170, 120);
 static void turn_page(void) // going back finds the page where it was left
 {
-    int page = st.app == 8 ? st.page : st.app == 9 && !st.page ? PAGES : st.app == 2 && st.page ? st.page : st.app == 2 && tm.watch ? PAGES + 1 : -1;
+    int page = st.app == 8 ? st.page : st.app == 9 && !st.page ? PAGES : st.app == 2 && st.page ? st.page : st.app == 2 && tm.watch ? PAGES + 1 : st.app == 5 && !st.page ? PAGES + 2 : -1;
     if (page == sc.page) return;
     if (sc.page >= 0) sc.at[sc.page] = S.scroll.x;
     S.scroll.x = S.scroll.t = page >= 0 && sc.back ? sc.at[page] : 0;
@@ -1259,16 +1262,17 @@ static void view_erase(void)
     hit(58, 290, 252, 66, H_SYSTEM, SYS_ERASE);
     pill(V0 + 7, "Keep everything", 84, 366, 200, 46, false, H_BACK, 0);
 }
-static void view_card(void) // the memory card and what is on it
+static void no_card(void)
 {
-    char s[72];
-    if (shelf.state != CARD_READY) {
-        bool none = shelf.state == CARD_NONE;
+        bool none = shelf.state != CARD_UNREADABLE;
         text(V0, none ? "No memory card" : "This card can\2t be read", SCR_W / 2, 160, F24_6, WHITE, 1, 1);
         text(V0 + 1, none ? "Push one in until it clicks." : "Format it as FAT32.", SCR_W / 2, 196, F21_5, WHITE, .8f, 1);
         pill(V0 + 70, "Look again", 94, 372, 180, 46, false, H_LOOK, 0);
-        return;
-    }
+}
+static void view_card(void) // the memory card and what is on it
+{
+    char s[72];
+    if (shelf.state != CARD_READY) { no_card(); return; }
     scroll_begin();
     int n = shelf.n + shelf.more;
     if (shelf.size_mb >= 1000) snprintf(s, sizeof s, "%d GB card, %d app%s", (shelf.size_mb + 500) / 1000, n, n == 1 ? "" : "s");
@@ -1308,8 +1312,10 @@ static int wrap(const char *s, int fi, int width, line_t *l, int most) // into l
     }
     return n;
 }
+static void tape_to(int what, const char *file, int ms);
 static void talk_to(int what) // talk.c follows in a moment
 {
+    if (what == ASK_START || what == ASK_REPLAY) if (recording()) tape_to(TAPE_STOP, "", 0); // there is one microphone
     if (what == ASK_START) { talk.state = TALK_JOINING; talk.heard[0] = talk.said[0] = 0; talk.now = 0; }
     if (what == ASK_SEND) talk.state = TALK_THINKING;
     if (what == ASK_STOP) talk.state = TALK_IDLE;
@@ -1381,7 +1387,7 @@ static void view_talk(void)
         for (int i = 0; i < 3; i++) rr(V0 + 16 + i, 184 - 7 + (i - 1) * 28, y - 7, 14, 14, 7, WHITE, .3f + .6f * (.5f + .5f * sinf((float)fmod(tick * 5 - i * .9, 6.283185307179586))));
     }
     static const char *const WORDS[] = { "Tap to ask", "Connecting", "Listening. Tap when you are done.", "Thinking", "Tap to stop" };
-    text(V0 + 19, state == TALK_FAILED ? talk.why ? talk.why : "That didn\2t work." : state == TALK_IDLE && talk.said[0] ? "Tap to ask something else" : WORDS[state], SCR_W / 2, 330, F20_6, state == TALK_FAILED ? PEACH : WHITE, .85f, 1);
+    text(V0 + 19, state == TALK_FAILED ? talk.why ? talk.why : "That didn\2t work." : state == TALK_IDLE && talk.said[0] ? "Tap to ask something else" : state == TALK_IDLE && recording() ? "Asking ends your recording" : WORDS[state], SCR_W / 2, 330, F20_6, state == TALK_FAILED ? PEACH : WHITE, .85f, 1);
     if (state == TALK_LISTENING) { float r = 34 + 12 * clampf(loud * 1.9f, 0, 1); rr(V0 + 20, 184 - r, 382 - r, 2 * r, 2 * r, r, RGB(255, 120, 100), .35f); }
     const bool rest = state == TALK_IDLE || state == TALK_FAILED;
     rr(V0 + 21, 150, 348, 68, 68, 34, state == TALK_LISTENING ? RGB(232, 66, 50) : WHITE, rest ? .95f : state == TALK_LISTENING ? 1 : .2f);
@@ -1389,6 +1395,8 @@ static void view_talk(void)
 }
 /* ---------- timers, stopwatch and alarm ---------- */
 #define AMBER RGB(255, 177, 74)
+#define CORAL RGB(255, 139, 107)
+#define RED RGB(232, 66, 50)
 enum { RING_MS = 120000, CHIME_MS = 2400, WHEEL_Y = 180, WHEEL_ROW = 44 };
 static const char *const NAMES[] = { "No name", "Tea", "Coffee", "Eggs", "Pasta", "Oven", "Laundry", "Workout", "Focus", "Break", "Nap" }; // to pick from
 
@@ -1617,7 +1625,7 @@ void ui_wish(const wish_t *w, char *s, size_t n)
 }
 static void button(int id, const char *s, float x, float w, int look, int kind, int i) // look: 0 quiet, 1 strong, 2 not now. Takes two ids
 {
-    rr(id, x, 352, w, 58, 29, look == 1 ? AMBER : WHITE, look == 1 ? .95f : look ? .07f : .16f);
+    rr(id, x, 352, w, 58, 29, look == 1 ? st.app == 5 && !rings() ? CORAL : AMBER : WHITE, look == 1 ? .95f : look ? .07f : .16f);
     text(id + 1, s, x + w / 2, 381, F23_6, look == 1 ? INK : WHITE, look == 2 ? .4f : 1, 1);
     if (look != 2) hit(x - 4, 344, w + 8, 72, kind, i);
 }
@@ -1801,6 +1809,14 @@ static void view_soon(void) // on the home screen, beside the date
 {
     char s[20];
     int k = -1;
+    if (recording()) { // comes first, as nobody should forget that it listens
+        span(s, sizeof s, rec.ms / 1000);
+        rr(SOON, 194, 165, 142, 34, 17, 0, .4f);
+        rr(SOON + 1, 207, 175, 14, 14, 7, RED, 1);
+        digits(SOON_T, s, 278, 182, F24_6, WHITE, 1, 1);
+        hit(184, 156, 162, 48, H_SOON, 1);
+        return;
+    }
     for (int i = 0; i < tm.n; i++) if (tm.t[i].state != TIMER_DONE && (k < 0 || (tm.t[i].state == TIMER_PAUSED) < (tm.t[k].state == TIMER_PAUSED)
         || (tm.t[i].state == tm.t[k].state && timer_left(&tm.t[i]) < timer_left(&tm.t[k])))) k = i; // the next one to run out
     if (k < 0 && !tm.on) return;
@@ -1842,6 +1858,148 @@ static void view_alarm(void) // over everything else
     if (k >= 0) { button(ALARM + 6, "+1 min", 16, 124, 0, H_AGAIN, 0); button(ALARM + 8, "Stop", 150, 202, 1, H_CANCEL, k); }
     G.a = 1;
 }
+/* ---------- the recorder ---------- */
+static bool audible(void) { return (st.on >> 2 & 1) && rnd(st.vol * 100) > 0; }
+static void tape_to(int what, const char *file, int ms) // recorder.c follows in a moment
+{
+    tape_order_t o = { .what = what, .turn = what == TAPE_PLAY ? ++vr.turn : 0, .ms = ms };
+    snprintf(o.file, TAPE_NAME, "%s", file);
+    if (what == TAPE_RECORD) { rec.state = TAPE_STARTS; rec.ms = 0; memset(vr.wave, 0, sizeof vr.wave); }
+    if (what == TAPE_RECORD || what == TAPE_PLAY) rec.why = vr.old = 0;
+    if (ui_tape) ui_tape(&o);
+}
+static int tape_ms(void) // the length of the one whose page is open, or why it has none
+{
+    for (int i = 0; i < tapes.n; i++) if (!strcmp(tapes.t[i].file, vr.file)) return tapes.t[i].ms;
+    return -9;
+}
+static void tape_play(void)
+{
+    if (vr.spot >= tape_ms() - 100) vr.spot = 0;
+    vr.plays = true;
+    tape_to(TAPE_PLAY, vr.file, vr.spot);
+}
+static void tape_pause(void)
+{
+    if (vr.plays) tape_to(TAPE_HUSH, "", 0);
+    vr.plays = false;
+}
+static bool tape_sure(void) { return vr.asked > 0 && st.now - vr.asked < 4000; }
+static void tape_step(void)
+{
+    static double looked = -1e9;
+    const bool here = st.app == 5 && S.app.t == 1;
+    if (vr.plays && !(here && st.page == P_TAPE)) tape_pause(); // closing the page ends it
+    if (vr.plays && rec.turn == vr.turn && !vr.held) {
+        if (rec.state == TAPE_PLAYS) vr.spot = rec.ms; else { vr.plays = false; vr.spot = 0; } // it is over
+    }
+    if (st.app == 5 && st.page == P_TAPE && tape_ms() == -9) { st.page = P_MAIN; sc.back = true; } // it is no longer there
+    if (here && rec.card && !rec.known && !recording() && st.now - looked > 1000) { looked = st.now; tape_to(TAPE_LOOK, "", 0); }
+    if (rec.beat != vr.beat) {
+        memmove(vr.wave, vr.wave + 1, sizeof vr.wave - sizeof *vr.wave);
+        vr.wave[WAVE - 1] = clampf(sqrtf(rec.level) * 1.9f, 0, 1);
+        vr.beat = rec.beat;
+    }
+    if (rec.why == vr.old) rec.why = 0;
+    if (rec.why != vr.why) { vr.why = rec.why; vr.said = st.now; }
+    if (rec.why && st.app == 5 && S.app.x > .9f && st.now - vr.said > 10000) { vr.old = rec.why; rec.why = vr.why = 0; }
+    if (rec.why && !(st.app == 5 && S.app.x > .9f)) vr.said = st.now; // waits until somebody can read it
+}
+static int day_count(int y, int m, int d) { m = (m + 9) % 12; y -= m / 10; return 365 * y + y / 4 - y / 100 + y / 400 + (m * 306 + 5) / 10 + d - 1; }
+static bool tape_day(char *s, size_t n, const char *file, char *at, size_t nat, bool whole) // the day, and the time in at. False: it has a name instead
+{
+    int w[6];
+    if (!tape_when(file, w)) return false;
+    const int ago = day_count(env.year, env.month, env.day) - day_count(w[0], w[1], w[2]);
+    const char *day = DAY[weekday(w[0], w[1], w[2])], *month = MON[w[1] - 1];
+    if (ago == 0 || ago == 1) snprintf(s, n, "%s", ago ? "Yesterday" : "Today");
+    else if (w[0] != env.year && (ago < 0 || ago > 180)) snprintf(s, n, "%d %.3s %d", w[2], month, w[0]);
+    else if (whole) snprintf(s, n, "%s, %d %s", day, w[2], month);
+    else snprintf(s, n, "%.3s, %d %.3s", day, w[2], month);
+    clock_text(at, nat, w[3], w[4]);
+    if (st.twelve) snprintf(at + strlen(at), nat - strlen(at), w[3] < 12 ? " am" : " pm");
+    return true;
+}
+static void tape_title(char s[44], const char *file) // for a name that somebody gave it
+{
+    char name[TAPE_NAME];
+    snprintf(name, sizeof name, "%s", file);
+    char *dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    plain_text(s, name, 22);
+}
+static void tape_list(void)
+{
+    char s[44], day[24], at[12], len[16];
+    const float end = 312, y1 = G.cy1, y0 = G.cy0, Y = G.y;
+    G.cy1 = MIN(G.cy1, end + G.y);
+    scroll_begin();
+    float y = 76;
+    for (int i = 0; i < tapes.n; i++, y += 58) {
+        const tape_t *t = &tapes.t[i];
+        if (!seen(y, 52)) continue;
+        if (tape_day(day, sizeof day, t->file, at, sizeof at, false)) snprintf(s, sizeof s, "%s, %s", day, at); else tape_title(s, t->file);
+        if (t->ms >= 0) span(len, sizeof len, (t->ms + 500) / 1000); else snprintf(len, sizeof len, "%s", t->ms == TAPE_FOREIGN ? "?" : "");
+        row(V0 + 30 + i % 7 * 4, y, s, len, H_TAPE, i);
+    }
+    if (tapes.more) { snprintf(s, sizeof s, "%d older ones are on the card", tapes.more); if (seen(y, 30)) text(V0 + 60, s, SCR_W / 2, y + 14, F20_5, WHITE, .75f, 1); y += 34; }
+    scroll_end_at(y - 6, end);
+    G.cy0 = y0; G.cy1 = y1; G.y = Y;
+}
+static void view_recorder(void)
+{
+    const bool on = recording();
+    if (!on && !rec.card) { no_card(); text(V0 + 2, "Recordings are saved on it.", SCR_W / 2, 224, F21_5, WHITE, .8f, 1); return; }
+    if (on) {
+        char s[16];
+        sc.most = 0;
+        span(s, sizeof s, rec.ms / 1000);
+        digits(V0, s, SCR_W / 2, 122, rec.ms < 3600000 ? F68_6 : F50_6, WHITE, rec.state == TAPE_STARTS ? .5f : 1, 1);
+        for (int i = 0; i < WAVE; i++) {
+            const float h = 6 + vr.wave[i] * 96;
+            rr(V0 + 8 + i, 18 + i * 12, 212 - h / 2, 6, h, 3, i == WAVE - 1 ? CORAL : WHITE, .35f + .6f * i / (WAVE - 1));
+        }
+        text(V0 + 36, "It goes on in other apps and", SCR_W / 2, 270, F20_5, WHITE, .65f, 1);
+        text(V0 + 37, "with the screen off.", SCR_W / 2, 293, F20_5, WHITE, .65f, 1);
+    } else if (tapes.n) tape_list();
+    else {
+        sc.most = 0;
+        if (rec.known) {
+            app_icon(V0, 5, SCR_W / 2, 136, 74, 1);
+            text(V0 + 1, "No recordings yet", SCR_W / 2, 206, F24_6, WHITE, 1, 1);
+            text(V0 + 2, "They are saved on the memory card.", SCR_W / 2, 240, F21_5, WHITE, .8f, 1);
+        }
+    }
+    text(V0 + 70, on ? rec.state == TAPE_STARTS ? "Starting" : "Tap to stop" : rec.why ? rec.why : "Tap to record", SCR_W / 2, 330, F20_6, !on && rec.why ? PEACH : WHITE, .85f, 1);
+    if (rec.state == TAPE_RECORDS) { const float r = 34 + 12 * vr.wave[WAVE - 1]; rr(V0 + 71, 184 - r, 382 - r, 2 * r, 2 * r, r, RED, .35f); }
+    rr(V0 + 72, 150, 348, 68, 68, 34, on ? WHITE : RED, on ? .95f : 1);
+    if (on) rr(V0 + 73, 172, 370, 24, 24, 6, RED, 1); else rr(V0 + 73, 169, 367, 30, 30, 15, WHITE, 1);
+    hit(118, 338, 132, 86, H_REC, 0);
+}
+static void view_tape(void) // one recording
+{
+    char s[44], at[12] = "", len[16];
+    const int all = tape_ms();
+    const bool fine = all > 0, sure = tape_sure();
+    if (tape_day(s, sizeof s, vr.file, at, sizeof at, true)) text(V0 + 1, at, SCR_W / 2, 122, F21_5, WHITE, .75f, 1); else tape_title(s, vr.file);
+    text(V0, s, SCR_W / 2, 94, F24_6, WHITE, 1, 1);
+    if (fine) {
+        const int spot = MIN(vr.spot, all);
+        const float w = 312.f * spot / all;
+        span(s, sizeof s, spot / 1000);
+        digits(V0 + 2, s, SCR_W / 2, 172, all < 3600000 ? F68_6 : F50_6, WHITE, vr.plays || vr.held ? 1 : .7f, 1);
+        rr(V0 + 10, 28, 222, 312, 8, 4, WHITE, .22f);
+        rr(V0 + 11, 28, 222, MAX(8, w), 8, 4, CORAL, 1);
+        rr(V0 + 12, 28 + w - 11, 215, 22, 22, 11, WHITE, 1);
+        span(len, sizeof len, (all + 500) / 1000);
+        text(V0 + 13, len, 340, 252, F20_5, WHITE, .75f, 2);
+        hit(8, 204, 352, 44, H_SPOT, 0);
+    } else text(V0 + 13, all == TAPE_FOREIGN ? "The recorder can\2t play this one." : all ? "" : "It is empty.", SCR_W / 2, 200, F21_5, WHITE, .8f, 1);
+    if (fine && !(st.on >> 2 & 1)) pill(V0 + 14, "Turn sounds on", 84, 282, 200, 46, false, H_TOGGLE, 2);
+    else if (fine) slider(V0 + 16, IMG_VOL, 272, st.vol, H_VOLUME);
+    button(V0 + 20, sure ? "Sure?" : "Delete", 16, 124, 0, H_DELETE, 0);
+    button(V0 + 22, vr.plays ? "Pause" : vr.spot > 0 ? "Resume" : "Play", 150, 202, fine && (audible() || vr.plays) ? 1 : 2, H_PLAYS, 0);
+}
 static void page_view(void)
 {
     switch (st.page) {
@@ -1861,11 +2019,12 @@ static void page_view(void)
     case P_ABOUT: view_about(); break;
     case P_ERASE: view_erase(); break;
     case P_NAME: view_name(); break;
+    case P_TAPE: view_tape(); break;
     }
 }
 static const char *page_name(void)
 {
-    static const char *const N[] = { "Screen", "Sound", "Date and time", "Time zone", "Apps", "App", "Updates", "About", "Reset", "Name" };
+    static const char *const N[] = { "Screen", "Sound", "Date and time", "Time zone", "Apps", "App", "Updates", "About", "Reset", "Name", "Recording" };
     if (st.page >= P_SCREEN) return N[st.page - P_SCREEN];
     return st.page == P_CLOCK ? "Clock" : st.page == P_CARD ? "Memory card" : st.page == P_WIFI || st.page == P_NETWORK ? "Wi-Fi" : st.page == P_TOWNS || kb.town ? "Town" : kb.naming ? "Name" : kb.server ? "Server" : "Password";
 }
@@ -2102,7 +2261,7 @@ static bool own_idle(int app, bool (*more)(void)) // true if the app used the ti
 
 static void app_view(void)
 {
-    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_voice, view_calendar, view_level, view_settings, view_talk };
+    static void (*const VIEW[APPS])(void) = { view_music, view_weather, view_timer, view_activity, view_lights, view_recorder, view_calendar, view_level, view_settings, view_talk };
     if (st.app < 0) return;
     float p = S.app.x;
     char s[12];
@@ -2120,6 +2279,7 @@ static void app_view(void)
     G.cx0 = x + 3; G.cy0 = y + 3; G.cx1 = x + w - 3; G.cy1 = y + h - 3;
     text(APPN, st.page ? page_name() : app_name(st.app), 84, 44, F24_6, WHITE, 1, 0);
     clock_text(s, sizeof s, env.hour, env.min);
+    if (!st.page && recording() && st.app != 5) rr(APPR, 342, 39, 10, 10, 5, RED, 1);
     if (!st.page) text(APPT, s, 334, 44, F22_6, WHITE, .85f, 2);
     else if (st.page != P_CLOCK) {
         rr(BACK, 256, 24, 92, 40, 20, WHITE, .16f);
@@ -2162,6 +2322,7 @@ static void drag(const hit_t *h, float x)
     if (h->kind == H_BRIGHT) st.bri = v;
     if (h->kind == H_VOLUME) st.vol = v;
     if (h->kind == H_SEEK) st.song = clampf((x - 44) / 280, 0, 1) * 212;
+    if (h->kind == H_SPOT) { vr.held = true; vr.spot = clampf((x - 28) / 312, 0, 1) * MAX(0, tape_ms() - 200); }
 }
 static void changed_clock(void)
 {
@@ -2202,9 +2363,22 @@ static void tap(const hit_t *h)
     case H_LAP: watch_lap(F.t0); break;
     case H_SILENT: tm.hushed = true; tm.strike = -1; break;
     case H_AGAIN: { int i = first_done(); if (i >= 0) timer_minute(&tm.t[i]); tm.strike = -1; tm.rang = st.now; tm.chime = st.now + 400; break; }
-    case H_SOON: tm.watch = !tm.n; S.tab.x = S.tab.t = tm.watch; st.app = 2; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); timers_shown(); break;
+    case H_SOON: if (h->i) { st.app = 5; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); break; }
+        tm.watch = !tm.n; S.tab.x = S.tab.t = tm.watch; st.app = 2; st.page = P_MAIN; S.app.t = 1; S.app.x = MAX(S.app.x, 0); timers_shown(); break;
     case H_LAMP: st.lamps ^= 1 << h->i; S.lamp[h->i].t = st.lamps >> h->i & 1; break;
-    case H_REC: st.rec = !st.rec; break;
+    case H_REC:
+        if (recording()) { tape_to(TAPE_STOP, "", 0); break; }
+        if (net.update.state == UP_LOADING || net.update.state == UP_READY) { rec.why = "Wait until the update is in."; break; } // writing it would leave gaps
+        tape_to(TAPE_RECORD, "", 0);
+        break;
+    case H_TAPE: if (h->i < tapes.n) { snprintf(vr.file, TAPE_NAME, "%s", tapes.t[h->i].file); vr.spot = 0; vr.asked = 0; st.page = P_TAPE; if (audible() && tape_ms() > 0) tape_play(); } break;
+    case H_PLAYS: if (vr.plays) tape_pause(); else tape_play(); vr.asked = 0; break;
+    case H_DELETE:
+        if (!tape_sure()) { vr.asked = st.now; break; }
+        tape_pause();
+        tape_to(TAPE_DELETE, vr.file, 0);
+        go_back();
+        break;
     case H_WALL: if (st.wall != h->i) start_spread(h->i, F.x, F.y); break;
     case H_CLOCK: st.page = P_CLOCK; break;
     case H_DONE: go_back(); break;
@@ -2263,7 +2437,8 @@ static void tap(const hit_t *h)
         st.cleared = true;
         break;
     case H_CHECK: look_now(); break;
-    case H_UPDATE: net.update.state = UP_LOADING; net.update.percent = 0; ask(CMD_UPDATE, 0, 0); break;
+    case H_UPDATE: if (recording()) tape_to(TAPE_STOP, "", 0);
+        net.update.state = UP_LOADING; net.update.percent = 0; ask(CMD_UPDATE, 0, 0); break;
     case H_STOP: ask(CMD_STOP, 0, 0); break;
     case H_DAILY: st.look = !st.look; break;
     case H_SERVER: open_keys(KEYS_SERVER); break;
@@ -2320,7 +2495,7 @@ void ui_move(float x, float y, double t)
         F.mode = M_NONE;
         if (F.hit && is_drag(F.hot.kind) && !v) { F.mode = M_DRAG; drag(&F.hot, x); return; } // sideways moves the slider, up or down still swipes
         if (F.hit && F.hot.kind == H_WHEEL && v) { F.mode = M_WHEEL; grab(&S.wheel[F.hot.i]); }
-        else if ((st.app == 8 || (st.app == 9 && !st.page) || (st.app == 2 && sc.page >= 0 && F.y0 > sc.top)) && v && sc.most > 0 && F.y0 < sc.low) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
+        else if ((st.app == 8 || (st.app == 9 && !st.page) || (st.app == 5 && !st.page && F.y0 > sc.top) || (st.app == 2 && sc.page >= 0 && F.y0 > sc.top)) && v && sc.most > 0 && F.y0 < sc.low) { F.mode = M_SCROLL; grab(&S.scroll); S.lens.t = 0; }
         else if (st.app >= 0) { if (v ? dy < 0 && F.y0 > 300 : dx > 0 && F.x0 < 56) { F.mode = v ? M_HOME : M_BACK; grab(&S.app); } }
         else if (S.ctl.t > .5f) { if (v && dy < 0) { F.mode = M_CTL; grab(&S.ctl); } }
         else if (S.sheet.t > .5f && v && slide_most() > 0 && (dy < 0 || S.slide.x > .02f)) { F.mode = M_SLIDE; grab(&S.slide); S.lens.t = 0; }
@@ -2348,6 +2523,7 @@ void ui_up(void)
     S.lens.t = 0;
     press_none();
     if (F.hit && F.hot.kind == H_KEY) { keys_up(F.hot.i, F.x >= F.hot.x && F.x < F.hot.x + F.hot.w && F.y >= F.hot.y && F.y < F.hot.y + F.hot.h); return; }
+    if (F.hit && F.hot.kind == H_SPOT && (F.mode == M_DRAG || (!F.mode && !F.longp))) { drag(&F.hot, F.x); vr.held = false; if (vr.plays) tape_play(); return; }
     float vx, vy;
     velocity(&vx, &vy);
     if (!F.mode) {
@@ -2381,6 +2557,7 @@ void ui_home(void)
 
 static void let_go(void) // the alarm takes the screen away from the finger
 {
+    vr.held = false;
     if (!F.down) return;
     if (F.s) F.s->held = false;
     if (F.hit && F.hot.kind == H_KEY) kb.key = kb.from = kb.part = -1;
@@ -2392,7 +2569,7 @@ static void let_go(void) // the alarm takes the screen away from the finger
 }
 bool ui_ringing(double ms)
 {
-    if (timers_step(ms)) { let_go(); if (ui_talking()) talk_to(ASK_STOP); }
+    if (timers_step(ms)) { let_go(); if (ui_talking()) talk_to(ASK_STOP); tape_pause(); }
     return rings() && ms - tm.rang < RING_MS;
 }
 int ui_chime(void) { int c = tm.strike; tm.strike = 0; return c; }
@@ -2496,7 +2673,7 @@ static bool has_lens, had_lens, moving;
 static float lens_x, lens_y;
 
 bool ui_touched(void) { return F.down; }
-bool ui_busy(void) { return moving || F.down || spread_.on || st.rec; }
+bool ui_busy(void) { return moving || F.down || spread_.on; }
 void ui_redraw(void) { redraw_all = true; }
 
 static void find_lens(void)
@@ -2533,6 +2710,7 @@ const frame_t *ui_frame(float dt, double ms)
 
     turn_page();
     talk_step();
+    tape_step();
     if (S.sheet.t < .5f) S.slide.t = 0; else if (!S.slide.held) S.slide.t = MIN(S.slide.t, slide_most());
 
     cur = !cur;

@@ -98,16 +98,6 @@ U
 F 90
 T 5
 F 60
-S voice
-D 184 346
-F 3
-U
-F 40
-S voice_rec
-D 184 346
-F 3
-U
-F 3
 D 184 430
 M 184 170 200
 U

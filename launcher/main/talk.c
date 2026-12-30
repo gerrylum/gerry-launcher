@@ -120,6 +120,7 @@ static void hang_up(void)
     session[0] = 0;
     no_wish();
 }
+static void speaker_wait(void) { for (int i = 0; i < 300 && speaker_lent(); i++) vTaskDelay(pdMS_TO_TICKS(10)); } // the recorder finishes first
 static void quiet(void) { speaker_listen(false); speaker_hush(); out_n = out_at = 0; kept_at = -1; }
 static void fail(const char *why)
 {
@@ -324,6 +325,7 @@ static void begin(void)
     kept_n = 0;
     loud = (louder_t){ 1, 0 };
     ear = (ear_t){ 0 };
+    speaker_wait();
     speaker_listen(true);
     since = esp_timer_get_time();
 }
@@ -447,6 +449,7 @@ static void do_(int what)
         hang_up();
         opus_decoder_ctl(dec, OPUS_RESET_STATE);
         all_said = false;
+        speaker_wait();
         kept_at = 0;
         go(TALK_SPEAKING);
         return;

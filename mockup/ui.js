@@ -67,7 +67,7 @@ const SKY={ // layers of the weather pictures, 24-unit glyphs. Each is one colou
   bolt:c=>c.fill(new Path2D('M13.400 15.600l-4.200 4.500h2.900l-1.200 3.300 4.700-4.900h-3l1.700-2.900Z')),
   fog:c=>c.stroke(new Path2D('M5 9h11M8 13h12M4.500 17h13'))};
 const APPS=[['music','Music','#ff5470','#c81e4e'],['weather','Weather','#4db8ff','#1668d6'],['timer','Timer','#ffb14a','#ee6a1f'],
-  ['activity','Activity','#4fe0a8','#0c9a78'],['lights','Lights','#ffd95e','#f0a114'],['voice','Voice','#ff8b6b','#d9402f'],
+  ['activity','Activity','#4fe0a8','#0c9a78'],['lights','Lights','#ffd95e','#f0a114'],['voice','Recorder','#ff8b6b','#d9402f'],
   ['calendar','Calendar','#f6f7f9','#ccd3dc'],['level','Level','#46d5d8','#0c8796'],['settings','Settings','#8b95a5','#4a5361'],['assistant','Assistant','#7f9dff','#3c44dc'],['dice','Dice','#b78cff','#5a2fcf']]
   .map(([id,name,a,b])=>({id,name,a,b,tint:[...[1,3,5].map(i=>parseInt(b.slice(i,i+2),16)*.22+6|0),.66]}));
 function sprite(id,w,h,f){const c=mk(w,h);f(c);spr[id]={id,w,h,d:c.getImageData(0,0,w,h).data}}
