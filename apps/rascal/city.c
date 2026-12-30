@@ -34,8 +34,8 @@ static APP_SLOW uint16_t ground[SCR_H];
 static const mood_t *M;
 static uint16_t *luts;
 static int nluts;
-static struct { mat_t wall[7][2][2], roof[3], deck[3], stone[3], lip[3], brick[2], wood[2]; } mat; // wall: colour of the house, front or side, picture
-#define LUTS (7 * 2 * 2 + 6 + 6 + 4)
+static struct { mat_t wall[7][2], roof[3], deck[3], stone[3], lip[3], brick[2], wood[2]; } mat; // wall: colour of the house, front or side
+#define LUTS (7 * 2 + 6 + 6 + 4)
 
 static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 bool scene_init(const uint8_t *bin, void *(*alloc)(size_t))
@@ -80,7 +80,7 @@ void scene_mood(int m)
     mood = m; M = &MOOD[m]; nluts = 0;
     memcpy(fog_rgb, M->haze.c, 3);
     cat_colours(&M->cat);
-    for (int h = 0; h < 7; h++) for (int l = 0; l < 2; l++) for (int t = 0; t < 2; t++) mat.wall[h][l][t] = made(t, h < 4 ? &M->side[h] : &M->wall[h - 4], M->wall_k, l);
+    for (int h = 0; h < 7; h++) for (int l = 0; l < 2; l++) mat.wall[h][l] = made(T_WALL, h < 4 ? &M->side[h] : &M->wall[h - 4], M->wall_k, l);
     for (int i = 0; i < 3; i++) { mat.roof[i] = made(T_SLATE + i, &M->roof[i], 1.15f, TOP); mat.deck[i] = made(T_SLATE + i, &M->roof[i], 1.25f, TOP); }
     for (int l = 0; l < 3; l++) { mat.stone[l] = made(T_STONE, &M->edge, l == TOP ? 1 : .75f, l); mat.lip[l] = made(T_STONE, &M->lip, 1, l); }
     for (int l = 0; l < 2; l++) mat.brick[l] = made(T_BRICK, &M->brick, 1.15f, l);
@@ -135,23 +135,26 @@ static void halo(ctx_t *g, v3 o, float s, const col_t *c, float k) { const v3 p[
 /* ---------- things ---------- */
 static struct { v3 at; float yaw, size; pose_t pose; bool rest; float floor; bool shadow; int deck; } hero;
 static int window_at(uint32_t s, int i, int j) { return pattern[((j + (s >> 3)) & 3) << 2 | ((i + s) & 3)]; }
+static int windows(float w) { const int n = (int)(w / CELL_W + .5f); return n < 1 ? 1 : n; } // in a row: a whole number, a little wider or narrower than painted
 static void wall(ctx_t *g, const mat_t *m, uint32_t s, v3 a, float dx, float dz, float w, float y1, float y0) // from a corner along x or z
 {
-    const float px = 128 / CELL_W, py = 128 / CELL_H, off = .12f, windows = CELL_W * (int)((w - off) / CELL_W), v0 = (s >> 3 & 3) * 128, v1 = v0 + (y1 - y0) * py;
-    const float at[4] = { 0, off, off + windows, w }; // plain brick on both sides of the windows
-    for (int i = 0; i < 3; i++) {
-        const float q = at[i], e = at[i + 1], z = a.z + dz * e, u0 = i == 1 ? (s & 3) * 128 : (q - off) * px, u1 = u0 + (e - q) * px;
-        if (e - q < .02f || z < cam.c.z + .5f || (i != 1 && z > cam.c.z + 34)) continue;
-        shape_tex(g, (v3[]){ V(a.x + dx * q, y0, a.z + dz * q), V(a.x + dx * e, y0, a.z + dz * e), V(a.x + dx * e, y1, a.z + dz * e), V(a.x + dx * q, y1, a.z + dz * q) }, (float[]){ u0, v1, u1, v1, u1, v0, u0, v0 }, 4, &m[i == 1 ? T_WALL : T_BRICK], 0);
-    }
+    const float u0 = (s & 3) * 128, u1 = u0 + windows(w) * 128, v0 = (s >> 3 & 3) * 128, v1 = v0 + (y1 - y0) * (128 / CELL_H);
+    if (y0 < y1) shape_tex(g, (v3[]){ V(a.x, y0, a.z), V(a.x + dx * w, y0, a.z + dz * w), V(a.x + dx * w, y1, a.z + dz * w), V(a.x, y1, a.z) }, (float[]){ u0, v1, u1, v1, u1, v0, u0, v0 }, 4, m, 0);
+}
+static float hidden_below(float x, float z0, float z1) // how much of a wall at x cannot be seen past the edge of the roof the cat is on
+{
+    const float edge = (x > 0 ? 1 : -1) * (ROOF_W + .1f), part = (edge - cam.c.x) / (x - cam.c.x);
+    const roof_t *r = game_roof(cam.c.z + (z0 - cam.c.z) * part), *q = game_roof(cam.c.z + (z1 - cam.c.z) * part);
+    if (!r || r != q || cam.c.y < r->y + .3f) return -8;
+    return MAX(-8, r->y + .26f - (cam.c.y - r->y - .26f) / part * (1 - part) - .15f);
 }
 static void house(ctx_t *g, const house_t *b, int right)
 {
-    const float d = b->z0 - cam.c.z, sg = right ? 1 : -1, a = sg * b->d, o = sg * (b->d + 5.5f), x0 = MIN(a, o), x1 = MAX(a, o), base = -8;
+    const float d = b->z0 - cam.c.z, sg = right ? 1 : -1, a = sg * b->d, o = sg * (b->d + 5.5f), x0 = MIN(a, o), x1 = MAX(a, o);
     if (b->z1 < cam.c.z + .5f || d > 58) return;
-    const mat_t (*m)[2] = mat.wall[b->s % 4];
-    wall(g, m[SIDE], b->s, V(a, 0, b->z0), 0, 1, b->z1 - b->z0, b->h, base);
-    if (d > .5f) wall(g, m[FRONT], b->s + 5, V(x0, 0, b->z0), 1, 0, 5.5f, b->h, base);
+    const mat_t *m = mat.wall[b->s % 4];
+    wall(g, &m[SIDE], b->s, V(a, 0, b->z0), 0, 1, b->z1 - b->z0, b->h, hidden_below(a, MAX(b->z0, cam.c.z), b->z1));
+    if (d > .5f) wall(g, &m[FRONT], b->s + 5, V(x0, 0, b->z0), 1, 0, 5.5f, b->h, hidden_below(o, b->z0, b->z0));
     const mat_t st[3] = { mat.stone[FRONT], mat.stone[SIDE], mat.roof[b->s % 3] };
     box(g, BOX(x0 - .12f, x1 + .12f, b->h, b->h + .22f, b->z0 - .1f, b->z1), st, 0, 0, B_ALL, 3);
     const float tx = a + sg * 1.5f, tz = b->z0 + 2.2f;
@@ -249,7 +252,7 @@ static void deck(ctx_t *g, const roof_t *b) // one roof to run on, and what stan
     if (b->z > cz + .5f) {
         const float t = y - .1f, e = t - 4 * CELL_H, u0 = (b->s & 3) * 128, v0 = (b->s >> 3 & 3) * 128; // three windows wide
         box(g, BOX(-ROOF_W - .1f, ROOF_W + .1f, y - .28f, y + .02f, b->z - .1f, b->z + .18f), mat.stone, 0, 0, B_ALL, 3);
-        shape_tex(g, (v3[]){ V(-ROOF_W, e, b->z), V(ROOF_W, e, b->z), V(ROOF_W, t, b->z), V(-ROOF_W, t, b->z) }, (float[]){ u0, v0 + 512, u0 + 384, v0 + 512, u0 + 384, v0, u0, v0 }, 4, &mat.wall[4 + kind][FRONT][T_WALL], 0);
+        shape_tex(g, (v3[]){ V(-ROOF_W, e, b->z), V(ROOF_W, e, b->z), V(ROOF_W, t, b->z), V(-ROOF_W, t, b->z) }, (float[]){ u0, v0 + 512, u0 + 384, v0 + 512, u0 + 384, v0, u0, v0 }, 4, &mat.wall[4 + kind][FRONT], 0);
     }
     flat(g, (v3[]){ V(-ROOF_W, y, ez - .22f), V(ROOF_W, y, ez - .22f), V(ROOF_W, y, ez), V(-ROOF_W, y, ez) }, 4, &M->edge, 1, M->light[TOP], 4);
     for (float z = b->z + 1.5f * (int)((MAX(b->z, cz + 1) - b->z) / 1.5f); z < MIN(ez - .8f, cz + 20); z += 1.5f) if (z > cz + .5f) for (int s = -1; s < 2; s += 2) flat(g, (v3[]){ V(s * .65f - .02f, y, z), V(s * .65f + .02f, y, z), V(s * .65f + .02f, y, z + .75f), V(s * .65f - .02f, y, z + .75f) }, 4, &M->edge, .72f, M->light[TOP], 3);
@@ -261,9 +264,10 @@ static void light_on_roof(ctx_t *g) // what falls out of the windows next to the
         const house_t *b = &G.side[k][i];
         const float sg = k ? 1 : -1;
         if (b->z1 < cam.c.z + 1 || b->z0 > cam.c.z + 22) continue;
-        const int nx = (int)((b->z1 - b->z0 - .12f) / CELL_W);
+        const int nx = windows(b->z1 - b->z0);
+        const float cell = (b->z1 - b->z0) / nx;
         for (int j = 0; j < nx; j++) {
-            const float z = b->z0 + .12f + (j + .5f) * CELL_W, away = z - cam.c.z;
+            const float z = b->z0 + (j + .5f) * cell, away = z - cam.c.z;
             if (away < 1.5f || away > 20) continue;
             const roof_t *r = game_roof(z);
             if (!r || z - 1.4f < r->z || z + 1.4f > r->z + r->l || b->h < r->y + .4f) continue;

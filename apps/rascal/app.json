@@ -1,1 +1,1 @@
-{ "id": "rascal", "name": "Rooftop Rascal", "version": 3, "tint": [34, 28, 84, 168], "plain": true, "sources": ["app.c", "game.c", "city.c", "cat.c", "r3d.c"] }
+{ "id": "rascal", "name": "Rooftop Rascal", "version": 4, "tint": [34, 28, 84, 168], "plain": true, "sources": ["app.c", "game.c", "city.c", "cat.c", "r3d.c"] }

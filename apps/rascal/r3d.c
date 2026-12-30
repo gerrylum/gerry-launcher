@@ -214,6 +214,7 @@ APP_HOT static void tex_rows(const rec_t *r, const tile_t *t, int y0, int rows, 
     const uint16_t *lut = r->more;
     const float *f = r->f, zx = f[1], zy = f[2], ux = f[4], uy = f[5], vx = f[7], vy = f[8], slope = fabs1(zx);
     run_t s = { .dz = (int32_t)(zx * ZS) };
+    int age = 0;
     for (int i = 0; i < rows; i++) {
         if (lo[i] > t->x1 || hi[i] < t->x0) continue;
         const int y = y0 + i, l = MAX(t->x0, iceil(lo[i] - .5f));
@@ -224,13 +225,17 @@ APP_HOT static void tex_rows(const rec_t *r, const tile_t *t, int y0, int rows, 
         s.zz = (int32_t)(Q * ZS) + (r->bias << 16);
         if (slope * n < .06f * Q) { // about as far away on the left as on the right, as floors and walls ahead are: one piece
             const float h = n * .5f, z = rcp(Q + h * zx), u = (U + h * ux) * z, v = (W + h * vx) * z, du = (ux - u * zx) * z, dv = (vx - v * zx) * z;
-            const int lv = level(T, fabs1(du) + fabs1(dv), (fabs1(uy - u * zy) + fabs1(vy - v * zy)) * z);
-            s.n = n; s.sar = 32 - T->log2 + lv; s.d = T->lvl[lv];
-            s.c = lut + (z < 12 ? 0 : MIN(15, (int)(haze(z) * 16)) << 6);
+            if (!(age++ & 3)) { // for four rows at once
+                const int lv = level(T, fabs1(du) + fabs1(dv), (fabs1(uy - u * zy) + fabs1(vy - v * zy)) * z);
+                s.sar = 32 - T->log2 + lv; s.d = T->lvl[lv];
+                s.c = lut + (z < 12 ? 0 : MIN(15, (int)(haze(z) * 16)) << 6);
+            }
+            s.n = n;
             s.u = part(u - h * du); s.v = part(v - h * dv); s.du = (uint32_t)(int32_t)(du * 4294967296.f); s.dv = (uint32_t)(int32_t)(dv * 4294967296.f);
             tex_run(&s);
             continue;
         }
+        age = 0;
         const int most = slope * 32 < .15f * Q ? 32 : SPAN;
         float z = rcp(Q), u = U * z, v = W * z;
         while (n > 0) {
@@ -382,12 +387,24 @@ APP_HOT static void widen(const uint16_t *a, const uint16_t *b, uint16_t *o, int
 static inline uint32_t half2(uint32_t a, uint32_t b) { return (a & b) + (((a ^ b) & 0xF7DEF7DE) >> 1); }
 APP_HOT static void widen_all(const word_t *a, const word_t *b, word_t *o) // the usual case, a whole row, two pixels in each word
 {
-    uint32_t w = a == b ? a[0] : half2(a[0], b[0]);
-    for (int i = 1; i <= SCR_W / 4; i++) {
-        const uint32_t next = i == SCR_W / 4 ? w >> 16 : a == b ? a[i] : half2(a[i], b[i]), m = half2(w, w >> 16 | next << 16);
+    word_t mean[SCR_W / 4];
+    if (a != b) { for (int i = 0; i < SCR_W / 4; i++) mean[i] = half2(a[i], b[i]); a = mean; }
+    uint32_t w = *a++;
+#ifdef __XTENSA__
+    uint32_t next, m, t, n = SCR_W / 4 - 1;
+    const uint32_t mask = 0xF7DEF7DE;
+    __asm__ volatile("ssai 16\n loopgtz %6, 1f\n l32i %1, %4, 0\n addi %4, %4, 4\n src %2, %1, %0\n xor %3, %0, %2\n and %2, %0, %2\n and %3, %3, %7\n srli %3, %3, 1\n add %2, %2, %3\n"
+                     "slli %3, %0, 16\n src %3, %2, %3\n s32i %3, %5, 0\n srli %2, %2, 16\n src %2, %2, %0\n s32i %2, %5, 4\n addi %5, %5, 8\n mov %0, %1\n 1:\n"
+                     : "+r"(w), "=&r"(next), "=&r"(m), "=&r"(t), "+r"(a), "+r"(o) : "r"(n), "r"(mask) : "memory");
+#else
+    for (int i = 1; i < SCR_W / 4; i++) {
+        const uint32_t next = *a++, m = half2(w, w >> 16 | next << 16);
         *o++ = (w & 0xFFFF) | m << 16; *o++ = w >> 16 | (m & 0xFFFF0000);
         w = next;
     }
+#endif
+    const uint32_t end = w >> 16, mid = half2(w & 0xFFFF, end);
+    o[0] = (w & 0xFFFF) | mid << 16; o[1] = end | end << 16;
 }
 void r3d_draw(uint16_t *px, int stride, rect_t c)
 {
