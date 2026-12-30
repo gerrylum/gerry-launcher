@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Glass gesture launcher</title>
-<meta name="claude:search" content="Interactive simulator of a glass-style touch launcher for a small 368 by 448 AMOLED ESP32-S3 board. Swipe, tap and tilt a virtual device to open apps, quick controls and cards, and watch which screen regions are redrawn and the estimated frame rate. Pale ice page with a black device. Also known as a smartwatch OS mockup or embedded UI prototype.">
+<meta name="claude:search" content="Interactive simulator of a glass-style touch launcher for a small 368 by 448 AMOLED ESP32-S3 board. Swipe, tap and tilt a virtual device to open apps and quick controls, and watch which screen regions are redrawn and the estimated frame rate. Pale ice page with a black device. Also known as a smartwatch OS mockup or embedded UI prototype.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700&display=swap">
 <style>
@@ -50,7 +50,7 @@ dl{margin:0}dt{font-weight:700}dd{margin:0 0 12px}
 <h2>Gestures</h2>
 <div class="row" id="gest"></div>
 <div class="tilt"><label for="tx">Tilt left and right</label><input type="range" id="tx" min="-1" max="1" step=".02" value="0"><label for="ty">Tilt up and down</label><input type="range" id="ty" min="-1" max="1" step=".02" value="0"></div>
-<small>Stands in for the board’s motion sensor. Highlights slide around the glass edges, and the Level app’s bubble follows it.</small>
+<small>Stands in for the board’s motion sensor. Highlights slide around the glass edges.</small>
 </div></div>
 <section><h2>What each motion costs</h2><p>Average share of the screen redrawn per frame, measured in this simulator, with the frame rate measured on the V2 board by the fourth benchmark build: two cores, 80 MHz bus.</p><div id="costs"></div></section>
 <section class="two"><div><h2>How the glass stays cheap</h2><dl>
@@ -63,7 +63,7 @@ dl{margin:0}dt{font-weight:700}dd{margin:0 0 12px}
 <dt>Bus clock</dt><dd>A full frame takes 16.8 ms at 40 MHz and 8.5 ms at 80 MHz. Playback at 80 MHz looked clean on this board, so the launcher will use it.</dd>
 <dt>Board revision</dt><dd>V1 has the SH8601 display and FT3168 touch chips. V2 has CO5300 and CST820. Both take the same even-aligned windows used here.</dd>
 <dt>Tearing</dt><dd>None was visible in the benchmark’s playback. Waveshare’s pin list shows no tearing-sync line, so it is worth another look once the launcher follows a finger.</dd></dl></div></section>
-<small>Weather, music, calendar, activity and battery values are sample content. The clock is real.</small>
+<small>Weather and battery values are sample content. The clock is real.</small>
 </main>
 <script src="engine.js"></script><script src="ui.js"></script>
 <script>{
@@ -98,7 +98,7 @@ for(const k of ['pointerup','pointercancel'])el.addEventListener(k,()=>{if(!ghos
 const play=(p,d,o)=>{if(!ghost&&!F.down)ghost={p,d,t:performance.now(),...o}};
 const home=f=>{const busy=st.app!==null||S.sheet.t||S.ctl.t;if(busy){S.app.t=S.sheet.t=S.ctl.t=0;setTimeout(f,650)}else f()};
 const DEMO=[['Swipe up for apps',()=>home(()=>play([184,390,190,120],240))],['Swipe down for controls',()=>home(()=>play([184,30,180,290],240))],
- ['Swipe sideways for cards',()=>home(()=>{const b=S.card.t>=3;play(b?[70,262,300,258]:[300,262,70,258],220)})],['Tap an app',()=>home(()=>{const i=Math.random()*3|0;play([CX[i],388,CX[i],388],120)})],
+ ['Tap an app',()=>home(()=>{const i=Math.random()*3|0;play([CX[i],388,CX[i],388],120)})],
  ['Swipe up to leave an app',()=>{const go=()=>play([184,430,184,170],260);if(st.app!==null)go();else home(()=>{openApp(0);setTimeout(go,900)})}],['Drag the lens slowly',()=>home(()=>{S.sheet.t=1;setTimeout(()=>{play([60,70,300,74],1500,{soft:true})},600)})],
  ['Hold to change wallpaper',()=>home(()=>play([184,150,184,150],760))]];
 $('gest').innerHTML=DEMO.map((d,i)=>`<button id="g${i}">${d[0]}</button>`).join('');DEMO.forEach((d,i)=>$('g'+i).onclick=d[1]);
@@ -106,7 +106,7 @@ el.addEventListener('keydown',e=>{const c=[184,224],m={ArrowUp:[184,st.app!==nul
 const tg=(id,f,on)=>$(id).onclick=()=>{on=!on;$(id).setAttribute('aria-pressed',on);f(on)};
 tg('bReg',v=>opt.reg=v,false);tg('bPar',v=>opt.par=v,true);tg('bPace',v=>opt.pace=v,true);tg('bBus',v=>opt.mhz=v?80:40,true);tg('bReal',v=>$('body').classList.toggle('real',v),false);
 $('tx').oninput=$('ty').oninput=()=>st.tilt=[+$('tx').value,+$('ty').value];
-const COSTS=[['Idle',0,'nothing sent'],['Finger lens',8,'60 fps'],['Paging cards',26,'60 fps'],['Leaving an app',29,'60 fps'],['Wallpaper reveal',33,'not measured'],['Opening an app',41,'60 fps'],['Quick controls',52,'60 fps'],['Closing the app sheet',62,'60 fps'],['App sheet',68,'60 fps'],['Tilt highlights',71,'60 fps']];
+const COSTS=[['Idle',0,'nothing sent'],['Finger lens',8,'60 fps'],['Leaving an app',29,'60 fps'],['Wallpaper reveal',33,'not measured'],['Opening an app',41,'60 fps'],['Quick controls',52,'60 fps'],['Closing the app sheet',62,'60 fps'],['App sheet',68,'60 fps'],['Tilt highlights',71,'60 fps']];
 $('costs').innerHTML=COSTS.map(([n,p,f])=>`<div class="g"><b>${n}</b><i><u style="width:${p}%"></u></i><span>${p}% · ${f}</span></div>`).join('');
 Object.assign(self,{opt,wire});
 Promise.race([Promise.all([500,600,700].map(w=>document.fonts.load(w+' 40px Figtree','0'))),new Promise(r=>setTimeout(r,2500))]).catch(()=>{}).then(()=>{boot();requestAnimationFrame(tick)});

@@ -1,6 +1,6 @@
 # Wi-Fi, keyboard and town screens. P saves a picture without comparing. N: network state, networks, search state. W: code, day, temperature. C: no town.
 F 80
-T 8
+T 3
 F 90
 P settings
 D 100 384

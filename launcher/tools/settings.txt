@@ -1,6 +1,6 @@
 # The pages of Settings. G: open a page by its number. V: state, percent and version of an update.
 F 80
-T 8
+T 3
 F 90
 P 01_main
 D 184 390

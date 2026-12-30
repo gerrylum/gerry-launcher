@@ -1,6 +1,6 @@
 # Timers, stopwatch and alarm. I: seconds and name of a timer that starts. X: so many seconds pass. J: frames of shaking. B: the button
 F 100
-T 2
+T 1
 F 90
 P timer_set
 D 184 200
@@ -140,7 +140,7 @@ D 78 380
 U
 F 60
 P watch_reset
-T 10
+T 5
 F 90
 I 2 Dice
 F 130

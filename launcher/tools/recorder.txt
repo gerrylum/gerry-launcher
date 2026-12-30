@@ -1,6 +1,6 @@
 # The recorder. R: so many recordings are on the card, -1 for no card. Y: the card is full. Z: sounds on, 12 hours. X: so many seconds pass. B: the button. I: a timer
 F 80
-T 5
+T 2
 F 90
 P tape_no_card
 R 0
@@ -17,14 +17,14 @@ M 184 170 200
 U
 F 90
 P tape_home
-T 7
+T 0
 F 90
 P tape_elsewhere
 D 184 430
 M 184 170 200
 U
 F 90
-T 9
+T 4
 F 90
 P tape_assistant
 B
@@ -77,7 +77,7 @@ U
 F 60
 P tape_deleted
 Z 0 1
-T 5
+T 2
 F 90
 D 184 102
 U
@@ -100,7 +100,7 @@ U
 F 60
 P tape_named
 Z 1 1
-T 5
+T 2
 R 100
 F 60
 P tape_many
