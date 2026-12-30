@@ -1,5 +1,6 @@
 #include "speaker.h"
 #include "board.h"
+#include "clear.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -90,7 +91,7 @@ static bool speech(int16_t *out) // adds the voice to what is played. False whil
     if (!flowing) return have > 0;
     int n = take(&said, v, BLOCK);
     float g = volume * volume * 1.6f;
-    for (int i = 0; i < n; i++) { float x = out[i] + v[i] * g; out[i] = x > 32000 ? 32000 : x < -32000 ? -32000 : x; }
+    for (int i = 0; i < n; i++) { out[i] = clear_soft(out[i] + v[i] * g); }
     if (n < BLOCK) flowing = false; // over, or the network was too slow: then it collects some more first
     return true;
 }

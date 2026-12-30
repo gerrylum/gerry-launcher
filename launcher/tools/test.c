@@ -1,9 +1,10 @@
 // PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
 // that redrawing only what changed gives the same picture as redrawing everything.
-// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c main/tape.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
+// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c main/tape.c main/clear.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
 // and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 10.
 #include "ui.h"
+#include "clear.h"
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
@@ -202,6 +203,45 @@ static int reading(void) // the messages of the voice server, and what is sent t
     printf("messages: %d wrong\n", bad);
     return bad;
 }
+static int clearing(void) // a second of noise, then a loud voice, a pause and a quiet voice, all in noise
+{
+    enum { ALL = 6 * 24000 / CLEAR_STEP * CLEAR_STEP };
+    static short in[ALL], out[ALL];
+    static const struct { float from, to, gain; } V[] = { { 1, 2, 6000 }, { 3, 6, 600 } };
+    clear_t *c = malloc(clear_size());
+    int bad = 0;
+    for (int i = 0; i < ALL; i++) {
+        const float t = i / 24000.f;
+        float v = 0;
+        for (int k = 0; k < 2; k++) if (t >= V[k].from && t < V[k].to && fmodf(t, .3f) < .2f) for (int h = 1; h < 20; h++) v += V[k].gain / h * sinf(6.2831853f * h * 140 * t); // syllables
+        in[i] = v / 2 + rand() % 200 - 100;
+    }
+    memcpy(out, in, sizeof in);
+    clear_start(c);
+    for (int i = 0; i < ALL; i += 2048) clear_voice(c, out + i, ALL - i < 2048 ? ALL - i : 2048);
+#define LOUD(s, from, to) ({ float sum = 0; for (int i = (from) * 24000; i < (int)((to) * 24000); i++) sum += (float)(s)[i] * (s)[i]; 10 * log10f(sum / (((to) - (from)) * 24000) + 1e-3f); })
+    int top = 0;
+    for (int i = 0; i < ALL; i++) if (abs(out[i]) > top) top = abs(out[i]);
+    if (top < 14000 || top > 16500) bad++, printf("clear: the loudest is %d\n", top); // also in the first moment of a word
+    if (LOUD(out, .3f, .9f) > LOUD(in, .3f, .9f) + 1) bad++, puts("clear: the noise before the first word was turned up");
+    const float was = LOUD(in, 1.f, 2.f) - LOUD(in, 2.4f, 2.9f), is = LOUD(out, 1.f, 2.f) - LOUD(out, 2.4f, 2.9f);
+    if (is < was + 8) bad++, printf("clear: %.0f dB between voice and noise became %.0f\n", was, is);
+    const float late = LOUD(out, 5.1f, 5.9f) - LOUD(out, 1.f, 2.f);
+    if (late < -16) bad++, printf("clear: the quiet voice is %.0f dB below the loud one\n", -late);
+    memset(out, 0, sizeof out);
+    clear_start(c);
+    clear_voice(c, out, ALL);
+    for (int i = 0; i < ALL; i++) if (out[i]) { bad++; puts("clear: silence is not silent"); break; }
+    for (int i = 0; i < ALL; i++) out[i] = i / 100 % 2 ? 32767 : -32768;
+    clear_start(c);
+    clear_voice(c, out, ALL);
+    small_t p = { 0 };
+    clear_play(&p, out, ALL);
+    for (int i = -60000; i < 60000; i++) if (clear_soft(i) > clear_soft(i + 1) || (abs(i) < 24000 && clear_soft(i) != i)) { bad++; puts("clear: bends wrongly"); break; }
+    free(c);
+    printf("clear: %d wrong\n", bad);
+    return bad;
+}
 static int wishes(void) // the device tools: what the server asks, and what it is told
 {
 #define CALL(tool, args) "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"self.timer." tool "\",\"arguments\":{" args "}}}}"
@@ -343,7 +383,7 @@ int main(int c, char **v)
     if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
     card_in();
-    if (reading() || wishes() || networks() || taping()) return 1;
+    if (reading() || wishes() || networks() || taping() || clearing()) return 1;
     strcpy(ui_server, "192.168.1.20");
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
     f = fopen(v[2], "r");

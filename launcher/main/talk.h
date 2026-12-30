@@ -44,4 +44,3 @@ typedef struct { float lowest, before; int n, voiced, quiet; } ear_t; // starts 
 enum { EAR_VOICE, EAR_PAUSE, EAR_LONG_PAUSE, EAR_DONE };
 int talk_ear(ear_t *e, const short *s, int n);  // one frame of 60 ms, before it is made louder: is somebody speaking, and was that all?
 void talk_louder(louder_t *l, short *s, int n); // brings a quiet voice up to a level that servers understand
-void talk_even(louder_t *l, short *s, int n);   // the same for people, more gently
