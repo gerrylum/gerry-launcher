@@ -84,7 +84,7 @@ void scene_mood(int m)
     for (int i = 0; i < 3; i++) { mat.roof[i] = made(T_SLATE + i, &M->roof[i], 1.15f, TOP); mat.deck[i] = made(T_SLATE + i, &M->roof[i], 1.25f, TOP); }
     for (int l = 0; l < 3; l++) { mat.stone[l] = made(T_STONE, &M->edge, l == TOP ? 1 : .75f, l); mat.lip[l] = made(T_STONE, &M->lip, 1, l); }
     for (int l = 0; l < 2; l++) mat.brick[l] = made(T_BRICK, &M->brick, 1.15f, l);
-    mat.old = made(T_WOOD, &M->wood, .62f, TOP);
+    mat.old = made(T_WOOD, &M->wood, .78f, TOP);
     mat.wood[0] = made(T_WOOD, &M->wood, 1.2f, TOP); mat.wood[1] = made(T_WOOD, &M->wood, 1.05f, SIDE);
     for (int y = 0; y < SCR_H; y++) { const float f = clampf((y - 200) / 248.f, 0, 1); ground[y] = rgb16(mixf(M->haze.c[0], M->low.c[0], f), mixf(M->haze.c[1], M->low.c[1], f), mixf(M->haze.c[2], M->low.c[2], f)); }
 }
@@ -251,10 +251,10 @@ static void deck(ctx_t *g, const roof_t *b) // one roof to run on, and what stan
         #define AT(dx, a) V(x + (dx), mixf(b->pya - fall, my, (a) / (m - .35f - b->pz0)) + .08f, b->pz0 + (a))
         static const float ZIG[6][2] = { { -.12f, .5f }, { .16f, 1.3f }, { -.2f, 2 }, { .14f, 2.9f }, { -.1f, 3.7f }, { .06f, 4.6f } };
         if (b->pz0 > cz) for (int i = 0; i < 5; i++) {
-            const float *p = ZIG[i], *q = ZIG[i + 1], w = .1f - i * .008f;
-            flat(g, (v3[]){ AT(p[0] - w, p[1]), AT(p[0] + w, p[1]), AT(q[0] + w, q[1]), AT(q[0] - w, q[1]) }, 4, &M->wood, .06f, ONE, 9);
-            const float s = i & 1 ? 1 : -1;
-            flat(g, (v3[]){ AT(p[0], p[1] - .12f), AT(s * .5f, p[1] - .3f), AT(p[0], p[1] + .16f) }, 3, &M->wood, .06f, ONE, 9);
+            const float *p = ZIG[i], *q = ZIG[i + 1], w = .042f - i * .0034f;
+            flat(g, (v3[]){ AT(p[0] - w, p[1]), AT(p[0] + w, p[1]), AT(q[0] + w, q[1]), AT(q[0] - w, q[1]) }, 4, &M->wood, .26f, ONE, 9);
+            if (i & 1) continue;
+            flat(g, (v3[]){ AT(p[0], p[1] - .05f), AT(-.3f, p[1] - .3f), AT(p[0], p[1] + .07f) }, 3, &M->wood, .26f, ONE, 9);
         }
     }
     if (ez < cz + .5f) return;
