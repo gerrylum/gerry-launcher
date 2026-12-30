@@ -17,7 +17,12 @@ typedef struct {
 enum { ASK_START, ASK_SEND, ASK_STOP, ASK_LEAVE, ASK_REPLAY }; // listen to a question; that was all of it; never mind; the app was closed; play what was sent
 
 void talk_start(void *(*alloc)(size_t));
-void talk_server(const char *address);  // like 192.168.1.20 or 192.168.1.20:8003, "" is none
+// Where the conversation goes, if that is a secure address: then it works from any network, without asking the server's page
+// again. That page is only asked where it was found, as another network may have somebody else at the same number.
+typedef struct { char url[160], token[300], ssid[33]; } talk_place_t; // url "": not known
+void talk_server(const char *address, const talk_place_t *known);  // like 192.168.1.20 or 192.168.1.20:8003, "" is none. known: from last time, or 0
+void talk_network(const char *ssid);    // the Wi-Fi network in use, "" is none
+bool talk_found(talk_place_t *out);     // true once after the place changed, to be stored
 void talk_ask(int what);                // from the screens, never waits
 bool talk_read(talk_t *out);            // copies the state if it changed since the last call
 // What the server's language model asks of the board, which it does with "device tools". The screens' code grants it

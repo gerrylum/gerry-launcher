@@ -31,6 +31,7 @@ extern town_t place;       // the chosen town, kept over a restart by main.c
 extern bool ui_fahrenheit;
 extern talk_t talk;         // set by the assistant's code
 extern char ui_server[TALK_SERVER]; // the address of its server, kept over a restart by main.c
+extern bool ui_anywhere;    // the server also gave an address that works away from home
 extern void (*ui_talk)(int what); // what the person wants of it, see talk.h
 void ui_wish(const wish_t *w, char *how, size_t n); // does what the assistant was asked to do with the timers, and says how it went
 bool ui_talking(void);             // it listens, thinks or speaks: the screen stays on

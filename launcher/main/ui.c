@@ -35,6 +35,7 @@ void (*ui_set_clock)(void);
 void (*ui_net)(int cmd, const char *a, const char *b);
 talk_t talk;
 char ui_server[TALK_SERVER];
+bool ui_anywhere;
 void (*ui_talk)(int what);
 static void ask(int cmd, const char *a, const char *b) { if (ui_net) ui_net(cmd, a, b); }
 
@@ -908,7 +909,7 @@ static void view_keys(void)
     if (next[0]) { int a = text_asset(next, F23_5); text(V0 + 4, next, end - 2, 101, F23_5, WHITE, .5f, 0); if (a >= 0) end += A[a].w - 4; }
     rr(V0 + 2, end + 1, 90, 2, 23, 1, RGB(120, 200, 255), 1);
     if (kb.naming) snprintf(s, sizeof s, "Up to %d characters", NAME - 1);
-    else if (kb.server) snprintf(s, sizeof s, "Like 192.168.1.20");
+    else if (kb.server) snprintf(s, sizeof s, ui_anywhere && !strcmp(kb.text, ui_server) ? "Works away from home, too" : "Like 192.168.1.20");
     else if (kb.town) snprintf(s, sizeof s, "Add a state like this: Austin, TX");
     else if (ready) { plain_text(s, st.joining, 34); }
     else snprintf(s, sizeof s, "At least 8 characters");
@@ -931,6 +932,11 @@ static void view_keys(void)
 
 /* ---------- Wi-Fi and towns ---------- */
 static bool same_net(const char *ssid) { return net.ssid[0] && !strcmp(net.ssid, ssid); }
+static ap_t *saved_net(const char *ssid)
+{
+    for (int i = 0; i < net.naps; i++) if (net.ap[i].saved && !strcmp(net.ap[i].ssid, ssid)) return &net.ap[i];
+    return 0;
+}
 static const char *net_words(void)
 {
     switch (net.state) {
@@ -958,11 +964,12 @@ static void view_wifi(void)
         float y = 112 + i * 52;
         bool on = same_net(a->ssid), strong = on && net.state == NET_ON;
         uint32_t ink = strong ? INK : WHITE;
-        int id = V0 + 4 + i * 8, bars = a->rssi > -60 ? 4 : a->rssi > -70 ? 3 : a->rssi > -80 ? 2 : 1;
+        const bool here = a->rssi;
+        int id = V0 + 4 + i * 8, bars = !here ? 0 : a->rssi > -60 ? 4 : a->rssi > -70 ? 3 : a->rssi > -80 ? 2 : 1;
         rr(id, 16, y, 336, 46, 20, WHITE, strong ? .92f : .15f);
-        plain_text(s, a->ssid, a->open ? 18 : 22);
-        text(id + 1, s, 34, y + 23, F22_6, ink, 1, 0);
-        if (a->open) text(id + 2, "Open", 300, y + 23, F20_5, ink, .65f, 2);
+        plain_text(s, a->ssid, a->open || a->saved ? 18 : 22);
+        text(id + 1, s, 34, y + 23, F22_6, ink, here ? 1 : .6f, 0);
+        if (a->open || a->saved) text(id + 2, a->saved ? "Saved" : "Open", 300, y + 23, F20_5, ink, .65f, 2);
         for (int k = 0; k < 4; k++) rr(id + 3 + k, 310 + k * 7, y + 30 - k * 5, 5, 6 + k * 5, 2, ink, k < bars ? 1 : .25f);
         hit(10, y - 3, 348, 52, H_AP, from + i);
     }
@@ -981,7 +988,7 @@ static void view_network(void)
     if (state == NET_ON && !place.name[0]) pill(V0 + 2, "Choose your town", 74, 216, 220, 52, true, H_PLACE, 0);
     else if (state == NET_ON) pill(V0 + 2, "Done", 114, 216, 140, 52, true, H_BACK, 0);
     else if (state != NET_JOINING) pill(V0 + 2, state == NET_IDLE ? "Connect" : "Try again", 104, 216, 160, 52, true, H_JOIN, 0);
-    if (on && state != NET_OFF) pill(V0 + 4, "Forget this network", 64, 296, 240, 50, false, H_FORGET, 0);
+    if ((on || saved_net(st.joining)) && net.state != NET_OFF) pill(V0 + 4, "Forget this network", 64, 296, 240, 50, false, H_FORGET, 0);
 }
 static void view_towns(void)
 {
@@ -2208,16 +2215,23 @@ static void tap(const hit_t *h)
     case H_AP:
         if (h->i >= net.naps) break;
         strcpy(st.joining, net.ap[h->i].ssid);
-        if (same_net(st.joining)) { st.page = P_NETWORK; break; }
+        if (same_net(st.joining) || (net.ap[h->i].saved && !net.ap[h->i].rssi)) { st.page = P_NETWORK; break; }
         // fall through
     case H_JOIN: {
         bool open = false;
         for (int i = 0; i < net.naps; i++) if (!strcmp(net.ap[i].ssid, st.joining)) { open = net.ap[i].open; break; }
-        if (!open && !(same_net(st.joining) && net.state != NET_BAD_PASSWORD)) { open_keys(KEYS_PASSWORD); break; }
+        const bool bad = same_net(st.joining) && net.state == NET_BAD_PASSWORD;
+        if (saved_net(st.joining) && !bad) open = false;
+        else if (!open && (bad || !same_net(st.joining))) { open_keys(KEYS_PASSWORD); break; }
         net.state = NET_JOINING; strcpy(net.ssid, st.joining); st.page = P_NETWORK;
         ask(CMD_JOIN, st.joining, open ? "" : 0); // 0: the password it already has
         break; }
-    case H_FORGET: net.state = NET_IDLE; net.ssid[0] = 0; ask(CMD_FORGET, 0, 0); open_wifi(); break;
+    case H_FORGET: {
+        ap_t *a = saved_net(st.joining);
+        if (a) a->saved = false;
+        if (same_net(st.joining)) { net.state = NET_IDLE; net.ssid[0] = 0; }
+        ask(CMD_FORGET, st.joining, 0); open_wifi();
+        break; }
     case H_PLACE: open_keys(KEYS_TOWN); break;
     case H_TOWN:
         if (h->i >= net.ntowns) break;

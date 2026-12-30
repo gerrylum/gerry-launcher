@@ -1,6 +1,6 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-In version 1.1.6 the Assistant sets timers. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
 From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 only finds 1.0.0, which it shows as "Version 9"; the next one comes after that. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
@@ -36,7 +36,8 @@ Sample: music, steps, calendar, lights and voice recordings.
 
 ## Network
 - 2.4 GHz networks only, which is all this chip can receive. No sign-in pages, as in hotels.
-- One network is remembered. Its password is stored unencrypted in the board's flash memory, so forget the network before giving the board away.
+- Up to six networks are remembered. The board joins the one used last, or tries the others in turn when that one is not there. The seventh takes the place of the one not used for longest. To use another one, tap it under Settings, Wi-Fi; Forget is there too, also for networks out of range. The passwords are stored unencrypted in the board's flash memory, so do a factory reset before giving the board away.
+- A phone's hotspot works if it uses 2.4 GHz. On an iPhone that is Personal Hotspot, Maximize Compatibility.
 - The clock comes from pool.ntp.org. The time zone and daylight saving come with the weather, so they are right once a town is chosen. A zone chosen by hand in Settings has its daylight saving built in.
 - Weather comes from Open-Meteo.com every 20 minutes over a secure connection. It is free for non-commercial use and needs no account. The board sends only the town's position, rounded to about 1 km.
 - With the screen off on battery, Wi-Fi is off as well.
@@ -47,9 +48,22 @@ The board only records, plays and shows. Understanding speech, thinking, searchi
 
 - Enter the server's address in the Assistant or under Settings, Assistant: a number like 192.168.1.20 or a name your network knows. Without a port it asks port 8003, where the server's page `/xiaozhi/ota/` says where to connect for the conversation. Both have to be reachable from the board.
 - The connection inside your network is not encrypted, as is usual for this server. The question's sound and the answer pass through it, and the server passes them on to the services it is set up with. The address is stored on the board and erased by a factory reset.
+- If the server's page gives a secure address (`wss://`), the board remembers it and uses it from any network. See below.
 - Timers: the board offers the server three tools (`self.timer.start`, `self.timer.change`, `self.timer.list`, in the Model Context Protocol, which this server knows). The server's language model has to use them. For [aipi-lite-selfhost](https://github.com/Heretikio/aipi-lite-selfhost) with the Claude connection, `../server/timers.sh` sets that up. Run this on the server's computer: `curl -fsSL https://raw.githubusercontent.com/gerrylum/gerry-launcher/main/server/timers.sh | bash`. It keeps the old version, tries the new one with one question to Claude before it restarts anything, and `... | bash -s undo` goes back. A launcher or a server without this still works with the other, only without timers.
 - The microphone is only on between the tap and the end of the question. There is no wake word.
 - Messages: "The server didn't answer" is about the page on port 8003, "The voice server didn't answer" about the address that page gave. "I didn't catch that" means no words were understood.
+
+### Away from home
+The server has no lock of its own and spends your AI credits, so do not open its ports on the router. [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) gives it an encrypted address, and a long random path in that address keeps strangers out: anything else gets "not found". On the server, in the folder with its `data`:
+
+    KEY=$(openssl rand -hex 16)
+    sudo tailscale funnel --bg --set-path=/$KEY/ http://127.0.0.1:8000/xiaozhi/v1/
+
+Then set `websocket: wss://<name>.<tailnet>.ts.net/<KEY>/` under `server:` in `data/.config.yaml`, and `min_silence_duration_ms: 700` under `VAD:`, as a stutter of a phone's connection during a short pause would otherwise pass for the end of the question. Restart the server, and ask the Assistant one question at home. That is when the board learns the address; Settings, Assistant then says "Works away from home, too".
+
+- Treat the address like a password. To change it, turn the old path off (`sudo tailscale funnel --set-path=/<old KEY>/ off`), do the steps above again, and ask one question at home.
+- Port 8003 stays at home. The board asks it only where it learned the address, and only when that address stops working.
+- From then on conversations at home take the same way, encrypted.
 
 ## Updates
 - The flash memory holds two launchers. A new one goes into the half that is not running, is checked against the SHA-256 in `launcher.txt` and against its own, and starts after a restart. If it crashes or loses power within its first 15 seconds, the board goes back to the one before.
@@ -67,8 +81,8 @@ ESP-IDF 5.5.1: `git submodule update --init` once, which gets the source of Opus
 - `main/sound.c`, `main/speaker.c`: the knocks of the dice and the timer's alarm, and the sound chip with its amplifier
 - `main/talk.c`, `main/talk_read.c`: the Assistant's conversation with its server. `components/opus` is the sound format they use. `speaker.c` also has the microphone
 - `main/panel.c`, `main/board.c`: display driver, and the touch, motion, clock and power chips
-- `main/net.c`, `main/radio.c`, `main/weather.c`: the network task, the Wi-Fi radio, and reading the weather service's answers. `main/json.c` finds the values in them
+- `main/net.c`, `main/radio.c`, `main/logins.c`, `main/weather.c`: the network task, the Wi-Fi radio, the remembered networks, and reading the weather service's answers. `main/json.c` finds the values in them
 - `main/updater.c`, `main/release.c`: installing a new launcher, and reading what GitHub has. `tools/release.py` makes the files of a release
 - `main/zones.c`: time zones to choose by hand
 - `main/main.c`: two-core drawing, sensors and the main loop
-- `tools/test.c`: runs the launcher on a PC, compares it with the mockup (`script.txt`), goes through the pages of Settings (`settings.txt`), the Wi-Fi and town screens (`pages.txt`), the Assistant (`talk.txt`), the timers (`timer.txt`, with the dice as well) or the dice (`../apps/dice/test.txt`), or tries random touches (`fuzz1`) and checks that partial redraws match full ones
+- `tools/test.c`: runs the launcher on a PC, compares it with the mockup (`script.txt`), goes through the pages of Settings (`settings.txt`), the Wi-Fi and town screens (`pages.txt`, `away.txt`), the Assistant (`talk.txt`), the timers (`timer.txt`, with the dice as well) or the dice (`../apps/dice/test.txt`), or tries random touches (`fuzz1`) and checks that partial redraws match full ones

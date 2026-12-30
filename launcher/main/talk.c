@@ -30,12 +30,13 @@
 #define PACKET 4096
 #define SECOND 1000000LL
 static const char *TAG = "talk";
-static const char *version(void) { const char *v = esp_app_get_description()->version, *s = strrchr(v, ' '); return s ? s + 1 : "1"; } // "15 1.1.5", see CMakeLists.txt
+static const char *version(void) { const char *v = esp_app_get_description()->version, *s = strrchr(v, ' '); return s ? s + 1 : "1"; } // like "16 1.1.6", see CMakeLists.txt
 static QueueHandle_t box;
 static SemaphoreHandle_t lock;
-EXT_RAM_BSS_ATTR static talk_t now;     // guarded by lock, as are the next two
-static bool changed;
-static char server[TALK_SERVER];
+EXT_RAM_BSS_ATTR static talk_t now;     // guarded by lock, as are the next lines
+static bool changed, place_new;
+static char server[TALK_SERVER], network[33];
+EXT_RAM_BSS_ATTR static talk_place_t place;
 static wish_t wish;                     // what the server wants of the timers, also guarded by lock, as are the next two
 static enum { WISH_NONE, WISH_NEW, WISH_TAKEN, WISH_DONE } wish_state;
 EXT_RAM_BSS_ATTR static char granted[WISH_ANSWER];
@@ -69,12 +70,27 @@ bool talk_read(talk_t *o)
     xSemaphoreGive(lock);
     return c;
 }
-void talk_server(const char *address)
+void talk_server(const char *address, const talk_place_t *known)
 {
     if (!lock) return;
     xSemaphoreTake(lock, portMAX_DELAY);
     strlcpy(server, address, sizeof server);
+    if (known) place = *known; else { memset(&place, 0, sizeof place); place_new = true; } // another server
     xSemaphoreGive(lock);
+}
+void talk_network(const char *ssid)
+{
+    if (!lock || xSemaphoreTake(lock, 0) != pdTRUE) return; // next time, then
+    strlcpy(network, ssid, sizeof network);
+    xSemaphoreGive(lock);
+}
+bool talk_found(talk_place_t *out)
+{
+    if (!lock || xSemaphoreTake(lock, 0) != pdTRUE) return false;
+    const bool n = place_new;
+    if (n) { *out = place; place_new = false; }
+    xSemaphoreGive(lock);
+    return n;
 }
 void talk_ask(int what) { if (box) xQueueSend(box, &what, 0); }
 
@@ -207,14 +223,9 @@ static bool where(char *url, size_t nurl, char *token, size_t ntoken) // the ser
     in[got] = 0;
     return talk_place(in, url, nurl, token, ntoken);
 }
-static const char *connect_(void) // why it did not work, or 0
+static const char *call(char *url, const char *token) // url is taken apart. Why it did not work, or 0
 {
-    char url[160], token[300], auth[310], headers[120];
-    xSemaphoreTake(lock, portMAX_DELAY);
-    strcpy(used, server);
-    xSemaphoreGive(lock);
-    if (!used[0]) return "There is no server yet.";
-    if (!where(url, sizeof url, token, sizeof token)) return "The server didn\2t answer.";
+    char auth[310], headers[120];
     const bool safe = url[2] == 's';
     char *host = strstr(url, "//") + 2, *path = strchr(host, '/'), *colon;
     char way[100];
@@ -232,7 +243,7 @@ static const char *connect_(void) // why it did not work, or 0
     esp_transport_ws_set_path(link_, way);
     esp_transport_ws_set_headers(link_, headers);
     if (token[0]) esp_transport_ws_set_auth(link_, auth);
-    if (esp_transport_connect(link_, host, port, 6000) < 0 || esp_transport_ws_get_upgrade_request_status(link_) != 101) return "The voice server didn\2t answer.";
+    if (esp_transport_connect(link_, host, port, safe ? 10000 : 6000) < 0 || esp_transport_ws_get_upgrade_request_status(link_) != 101) return "The voice server didn\2t answer.";
     if (!tell("{\"type\":\"hello\",\"version\":1,\"features\":{\"mcp\":true},\"transport\":\"websocket\",\"audio_params\":{\"format\":\"opus\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":60}}")) return "The connection broke.";
     for (int64_t end = esp_timer_get_time() + 10 * SECOND; esp_timer_get_time() < end;) {
         int r = receive(200);
@@ -248,6 +259,33 @@ static const char *connect_(void) // why it did not work, or 0
         if (r) in_n = 0;
     }
     return "The server didn\2t say hello.";
+}
+static const char *connect_(void) // why it did not work, or 0
+{
+    EXT_RAM_BSS_ATTR static talk_place_t known, found;
+    char url[160];
+    xSemaphoreTake(lock, portMAX_DELAY);
+    strcpy(used, server);
+    known = place;
+    strcpy(found.ssid, network);
+    xSemaphoreGive(lock);
+    if (!used[0]) return "There is no server yet.";
+    if (known.url[0]) {
+        const char *why = call(strcpy(url, known.url), known.token);
+        if (!why) return 0;
+        ESP_LOGW(TAG, "the known place: %s", why);
+        hang_up();
+        if (strcmp(found.ssid, known.ssid)) return why;
+    }
+    if (!where(found.url, sizeof found.url, found.token, sizeof found.token)) return "The server didn\2t answer.";
+    if (known.url[0] && !strcmp(found.url, known.url) && !strcmp(found.token, known.token)) return "The voice server didn\2t answer.";
+    const char *why = call(strcpy(url, found.url), found.token);
+    if (why) return why;
+    if (strncmp(found.url, "wss://", 6)) memset(&found, 0, sizeof found); // only works here
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!strcmp(used, server) && memcmp(&found, &place, sizeof place)) { place = found; place_new = true; }
+    xSemaphoreGive(lock);
+    return 0;
 }
 
 /* ---------- a question and its answer ---------- */
