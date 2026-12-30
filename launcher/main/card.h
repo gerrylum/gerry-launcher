@@ -8,4 +8,5 @@ void card_load(int i);             // app i of the shelf that was taken last. Th
 bool card_loaded(int *i, app_main_t *start, const char **why); // true once when that is done. start is 0 if it failed
 void *card_alloc(size_t n);        // slow memory for the loaded app, freed with it
 int card_free_mb(void);            // -1 while not known
+void card_measure(void);           // how much is free. For whoever keeps the card, see sdcard.h, and changed what is on it
 void card_look(void);              // look at the card again now

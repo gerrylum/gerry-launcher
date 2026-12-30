@@ -27,7 +27,7 @@ static const struct { const char *name; uint8_t r, g, b, a; } APP[APPS] = {
     { "Timer", 58, 29, 12, 168 },
     { "Activity", 8, 39, 32, 168 },
     { "Lights", 58, 41, 10, 168 },
-    { "Voice", 53, 20, 16, 168 },
+    { "Recorder", 53, 20, 16, 168 },
     { "Calendar", 50, 52, 54, 168 },
     { "Level", 8, 35, 39, 168 },
     { "Settings", 22, 24, 27, 168 },

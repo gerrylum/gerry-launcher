@@ -1,12 +1,12 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Version 1.1.7 has a voice recorder. In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
 From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 only finds 1.0.0, which it shows as "Version 9"; the next one comes after that. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
 
-- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.6-start.bin 0x10000 glass-launcher-1.1.6-update.bin`. Both files are needed.
-- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.6.bin`. This resets the saved settings, the Wi-Fi password included.
+- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.7-start.bin 0x10000 glass-launcher-1.1.7-update.bin`. Both files are needed.
+- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.7.bin`. This resets the saved settings, the Wi-Fi password included.
 
 If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Once a launcher was installed over Wi-Fi, only use the full file at 0x0 with the cable: the board may be running from the other half of its memory, and then the file at 0x10000 is not the one that starts.
 
@@ -25,14 +25,16 @@ If the port does not connect, hold BOOT while plugging in the USB cable, then tr
 - Assistant: tap, ask, and pause: it hears when you are done, or tap again to send at once. The answer is spoken and shown. Tap while it thinks or speaks to stop it. Swipe the text to read all of it. If it did not catch what you said, Play it lets you hear what the server got. It remembers the conversation until you leave the app or do not ask anything for a while. It uses your own voice server, see below. With Sounds off or the volume at zero, answers are only shown. It can also start, pause, resume, add time to, cancel and list timers: "Set a 10 minute pasta timer". They then run in the Timer app.
 - Timer: turn the wheels or tap a time, give it a name if you like, and start. Up to four run at once, also in other apps and with the screen off. The next one to run out shows on the home screen, beside the date; tap it to go there. When one runs out, the screen comes on and the alarm sounds for up to two minutes. Stop, BOOT or shaking the board ends it, a tap anywhere else only silences it. With Sounds off or the volume at zero, the alarm is only shown. A restart, such as after an update, ends all timers.
 - Stopwatch: the second page of Timer. It counts from the moment the finger touches Start or Stop, and keeps up to 99 laps, the fastest in green and the slowest in orange. It goes on in other apps and with the screen off.
+- Recorder: tap to record, tap again to stop. It goes on in other apps and with the screen off, with a red dot at the top and the time on the home screen; tap that to go back. Tap a recording to play it, drag the bar to move in it. Delete asks once more. Quiet voices are made louder. The speaker is silent meanwhile, except for a timer's alarm, which can then be heard in the recording. Asking the Assistant something or installing an update ends a recording and saves it.
+- Recordings are ordinary WAV files in the folder `recordings` of the memory card, named after the date and time: 2.9 MB a minute, about 180 hours on 32 GB. Any computer plays them. They may be renamed there; the board shows the names. It lists the 100 newest, and only plays its own format (24 kHz, 16 bits, mono). If the power goes or the card is pulled out, all but the last two seconds or so is kept.
 - Weather: tap the temperature for °F or °C, and the town name to change the town.
 - Memory card: FAT32, 32 GB or less. Apps are single files in a folder named `apps`. Up to twelve show up. The very first goes to the front of the home screen, later ones to the end. A card may be put in or taken out at any time. Settings, Card says what is on it and what is wrong with files that do not show up.
 - Dice (on the card): tap to roll, or shake the board. Drag on the tray to push the dice around. The left button picks the kind (d4 to d20) and number (1 to 6) of dice, or Percentile: two ten-sided dice, one with 00 to 90 and one with 0 to 9, for 1 to 100 (00 and 0 is 100). The right button picks the look, with your own colours and lettering under Mine. The choice is saved. Every bounce makes a knock: the Sounds switch and the volume slider are in the controls (swipe down on the home screen).
 - Unless changed in Settings, the screen dims after 30 seconds without touch and turns off after 2 minutes on battery or 10 minutes on USB. A touch, BOOT or picking the board up wakes it. Picked up and not touched, it turns off again after 10 seconds.
 
 ## Real and sample content
-Real: Assistant, dice, sound and volume, touch, tilt, clock and date, weather, Wi-Fi, battery, brightness, timers and stopwatch, wallpaper.
-Sample: music, steps, calendar, lights and voice recordings.
+Real: Assistant, dice, sound and volume, touch, tilt, clock and date, weather, Wi-Fi, battery, brightness, timers and stopwatch, recorder, wallpaper.
+Sample: music, steps, calendar and lights.
 
 ## Network
 - 2.4 GHz networks only, which is all this chip can receive. No sign-in pages, as in hotels.
@@ -70,7 +72,7 @@ Then set `websocket: wss://<name>.<tailnet>.ts.net/<KEY>/` under `server:` in `d
 - Versions are major.minor.patch, like 1.0.0. Boards only compare the build number, which goes up by one with every release. Launcher 8 was number 8, and 1.0.0 is number 9.
 - What protects a download is the secure connection to GitHub. Releases are not signed separately, so whoever can publish a release in this repository can install software on the boards.
 - To publish one: write the new version in `version.txt`, raise the number in `build.txt` by one, change `notes.txt` (up to four lines of 39 plain letters, shown on the board) and merge into main. The workflow builds it and makes the release.
-- The launcher may be up to 8,128 KB. It has about 600 KB to spare.
+- The launcher may be up to 8,128 KB. It has about 550 KB to spare.
 
 ## Build
 ESP-IDF 5.5.1: `git submodule update --init` once, which gets the source of Opus (BSD license), then `idf.py build`. The clock first starts from the build time at UTC-6; change `UTC_OFFSET` in `main/CMakeLists.txt` for another zone. `tools/assets.js` makes `main/assets.bin` from the browser mockup, and `tools/keys.js` makes `main/keys.bin`, the letters of the keyboard. Fonts are under the SIL Open Font License.
@@ -80,9 +82,10 @@ ESP-IDF 5.5.1: `git submodule update --init` once, which gets the source of Opus
 - `main/card.c`, `main/sdcard.c`, `main/package.c`: the memory card, and loading an app from it. `../sdk` has what an app needs to know
 - `main/sound.c`, `main/speaker.c`: the knocks of the dice and the timer's alarm, and the sound chip with its amplifier
 - `main/talk.c`, `main/talk_read.c`: the Assistant's conversation with its server. `components/opus` is the sound format they use. `speaker.c` also has the microphone
+- `main/recorder.c`, `main/tape.c`: recording to the memory card and playing from it, and the format of the files
 - `main/panel.c`, `main/board.c`: display driver, and the touch, motion, clock and power chips
 - `main/net.c`, `main/radio.c`, `main/logins.c`, `main/weather.c`: the network task, the Wi-Fi radio, the remembered networks, and reading the weather service's answers. `main/json.c` finds the values in them
 - `main/updater.c`, `main/release.c`: installing a new launcher, and reading what GitHub has. `tools/release.py` makes the files of a release
 - `main/zones.c`: time zones to choose by hand
 - `main/main.c`: two-core drawing, sensors and the main loop
-- `tools/test.c`: runs the launcher on a PC, compares it with the mockup (`script.txt`), goes through the pages of Settings (`settings.txt`), the Wi-Fi and town screens (`pages.txt`, `away.txt`), the Assistant (`talk.txt`), the timers (`timer.txt`, with the dice as well) or the dice (`../apps/dice/test.txt`), or tries random touches (`fuzz1`) and checks that partial redraws match full ones
+- `tools/test.c`: runs the launcher on a PC, compares it with the mockup (`script.txt`), goes through the pages of Settings (`settings.txt`), the Wi-Fi and town screens (`pages.txt`, `away.txt`), the Assistant (`talk.txt`), the recorder (`recorder.txt`), the timers (`timer.txt`, with the dice as well) or the dice (`../apps/dice/test.txt`), or tries random touches (`fuzz1`) and checks that partial redraws match full ones

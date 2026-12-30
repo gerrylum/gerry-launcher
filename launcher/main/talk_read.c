@@ -124,19 +124,21 @@ bool talk_place(const char *json, char *url, size_t nurl, char *token, size_t nt
     return json_string(json_member(w, "url"), url, nurl) && (!strncmp(url, "ws://", 5) || !strncmp(url, "wss://", 6)) && !strpbrk(url, "\r\n ");
 }
 #define PIECE 480 // 20 ms
-void talk_louder(louder_t *l, short *s, int n)
+static void louder(louder_t *l, short *s, int n, float keeps, float most, float up)
 {
     for (int at = 0; at < n; at += PIECE) {
         const int m = n - at < PIECE ? n - at : PIECE;
         float top = 0;
         for (int i = 0; i < m; i++) { float v = s[at + i] < 0 ? -(float)s[at + i] : s[at + i]; if (v > top) top = v; }
-        l->peak = top > l->peak * .995f ? top : l->peak * .995f; // forgets a loud moment within seconds
-        float want = l->peak > 410 ? 16384 / l->peak : 40;       // half of full scale, at most 40 times louder
-        const float from = l->gain, to = want < from ? want : from + (want - from) * .15f; // down at once, up gently
+        l->peak = top > l->peak * keeps ? top : l->peak * keeps; // forgets a loud moment within seconds
+        float want = l->peak * most > 16384 ? 16384 / l->peak : most; // half of full scale
+        const float from = l->gain, to = want < from ? want : from + (want - from) * up; // down at once, up gently
         for (int i = 0; i < m; i++) { float v = s[at + i] * (from + (to - from) * i / m); s[at + i] = v > 32767 ? 32767 : v < -32767 ? -32767 : (short)v; }
         l->gain = to;
     }
 }
+void talk_louder(louder_t *l, short *s, int n) { louder(l, s, n, .995f, 40, .15f); }
+void talk_even(louder_t *l, short *s, int n) { louder(l, s, n, .998f, 24, .06f); } // slower, so that the room does not swell up in every pause
 int talk_ear(ear_t *e, const short *s, int n)
 {
     float sum = 0;

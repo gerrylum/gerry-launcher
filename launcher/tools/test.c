@@ -1,6 +1,6 @@
 // PC test: plays script.txt through the launcher's C code, compares it with the mockup's pictures, and checks
 // that redrawing only what changed gives the same picture as redrawing everything.
-// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
+// cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c main/tape.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
 // and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 10.
 #include "ui.h"
@@ -76,11 +76,83 @@ static void card_in(void)
     ui_load_app = want; ui_app_alloc = lend;
     ui_shelf(&card);
 }
+/* the recorder: what recorder.c would do, without sound */
+static tapes_t on_card;
+static double tape_from;
+static void tape_do(const tape_order_t *o)
+{
+    const bool on = rec.state == TAPE_STARTS || rec.state == TAPE_RECORDS;
+    if (o->what == TAPE_RECORD) { rec.state = TAPE_STARTS; rec.ms = 0; tape_from = ms; }
+    if (o->what == TAPE_STOP && on) {
+        char f[TAPE_NAME];
+        tape_name(f, env.year, env.month, env.day, env.hour, env.min, on_card.n % 60);
+        rec.state = TAPE_RESTS;
+        if (rec.ms < 500) rec.why = "That was too short to keep."; else { tape_enlist(&on_card, f, rec.ms); tapes = on_card; }
+    }
+    if (o->what == TAPE_PLAY) { rec.turn = o->turn; rec.state = TAPE_PLAYS; tape_from = ms - o->ms; }
+    if (o->what == TAPE_HUSH && rec.state == TAPE_PLAYS) rec.state = TAPE_RESTS;
+    if (o->what == TAPE_DELETE) { rec.state = TAPE_RESTS; tape_remove(&on_card, o->file); tapes = on_card; }
+    if (o->what == TAPE_LOOK) { rec.known = true; tapes = on_card; }
+}
+static void tape_goes_on(void)
+{
+    const int t = ms - tape_from;
+    if (rec.state == TAPE_STARTS && t > 200) rec.state = TAPE_RECORDS;
+    if (rec.state == TAPE_RECORDS && t / 85 != rec.ms / 85) { rec.ms = t; rec.beat++; rec.level = .02f + .2f * fabs(sin(t / 300.) * sin(t / 1100.)); }
+    if (rec.state == TAPE_PLAYS) { rec.ms = t / 50 * 50; int all = 1000; for (int i = 0; i < tapes.n; i++) if (tapes.t[i].ms > 0 && i == 0) all = tapes.t[i].ms; if (t > all) rec.state = TAPE_RESTS; }
+}
+static void tapes_there(int n)
+{
+    memset(&on_card, 0, sizeof on_card);
+    static const char *const F[8] = { "2026-12-28 20-41-07.wav", "2026-12-28 09-05-00.wav", "2026-12-27 18-30-12.wav", "2026-12-23 12-00-59.wav", "2026-07-04 00-10-00.wav", "2025-11-30 23-59-59.wav", "Band practice, second try, too long.WAV", "music.wav" };
+    static const int L[8] = { 42300, 5400, 3723000, 61000, 754000, 1300, 90000, TAPE_FOREIGN };
+    for (int i = 0; i < n; i++) { char f[TAPE_NAME]; if (i >= 8) tape_name(f, 2024, 1 + i % 12, 1 + i % 28, i % 24, i % 60, 0); tape_enlist(&on_card, i < 8 ? F[i] : f, i < 8 ? L[i] : i * 1000); }
+    rec.card = true; rec.known = false; tapes = (tapes_t){ 0 };
+    ui_tape = tape_do;
+}
+static int taping(void) // the files of the recorder
+{
+    static uint8_t h[TAPE_HEAD];
+    static tapes_t t;
+    uint32_t from, n;
+    bool whole;
+    int bad = 0, w[6];
+    tape_head(h, 48000);
+    if (!tape_check(h, sizeof h, 48512, &from, &n, &whole) || from != 512 || n != 48000 || !whole) bad++, puts("head");
+    if (!tape_check(h, sizeof h, 20512, &from, &n, &whole) || n != 20000 || whole) bad++, puts("cut short");
+    tape_head(h, 0);
+    if (!tape_check(h, sizeof h, 9999, &from, &n, &whole) || n != 9486 || whole) bad++, puts("never finished");
+    if (!tape_check(h, sizeof h, 512, &from, &n, &whole) || n) bad++, puts("nothing");
+    tape_head(h, 48000); h[24] = 0x44;
+    if (tape_check(h, sizeof h, 48512, &from, &n, &whole)) bad++, puts("another rate");
+    for (int i = 0; i < 200000; i++) { // whatever the file holds, it only reads what it was given
+        tape_head(h, rand());
+        for (int k = rand() % 6; k >= 0; k--) h[rand() % 60] = rand();
+        const size_t k = rand() % (TAPE_HEAD + 1);
+        uint8_t *p = malloc(k + 1);
+        memcpy(p, h, k);
+        const uint32_t size = rand() % 100000;
+        if (tape_check(p, k, size, &from, &n, &whole) && n && from + n > size) bad++;
+        free(p);
+    }
+    char f[TAPE_NAME];
+    tape_name(f, 2026, 12, 30, 9, 5, 7);
+    if (strcmp(f, "2026-12-30 09-05-07.wav") || !tape_when(f, w) || w[0] != 2026 || w[1] != 12 || w[2] != 30 || w[3] != 9 || w[4] != 5 || w[5] != 7) bad++, puts("name");
+    if (tape_when("2026-13-30 09-05-07.wav", w) || tape_when("2026-12-30 09-05-07 Mum.wav", w) || tape_when("a.wav", w) || tape_when("", w)) bad++, puts("no date");
+    for (int i = 0; i < 130; i++) { tape_name(f, 2026, 1, 1, 0, i * 37 % 130 / 60, i * 37 % 130 % 60); tape_enlist(&t, f, i); }
+    if (t.n != TAPES || t.more != 30 || strcmp(t.t[0].file, "2026-01-01 00-02-09.wav") || strcmp(t.t[99].file, "2026-01-01 00-00-30.wav")) bad++, puts("order");
+    for (int i = 1; i < t.n; i++) if (strcmp(t.t[i - 1].file, t.t[i].file) <= 0) bad++;
+    tape_remove(&t, t.t[50].file); tape_remove(&t, "nothing");
+    if (t.n != 99) bad++;
+    printf("recordings: %d wrong\n", bad);
+    return bad;
+}
 static int bake_every = 1, frames, stale;
 static void step(void)
 {
     ms += 1000 / 60.;
     deliver();
+    tape_goes_on();
     paint(ui_frame(1 / 60.f, ms), fb);
     if (++frames % bake_every == 0) ui_prefetch(yes);
 }
@@ -224,15 +296,20 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
             strcpy(w.timer, (const char *[]){ "", "Tea", "1", "3", "all", "Oven" }[rand() % 6]); strcpy(w.action, (const char *[]){ "pause", "resume", "add", "cancel" }[rand() % 4]);
             ui_wish(&w, how, sizeof how);
         }
+        if (rand() % 7 == 0) ui_open(5);
+        if (rand() % 30 == 0) tapes_there(rand() % 12);
+        if (rand() % 25 == 0) { rec.card = !rec.card; rec.known = false; tapes = on_card = (tapes_t){ 0 }; rec.state = TAPE_RESTS; }
+        if (rand() % 12 == 0) rec.why = "The card is full. This much is saved.";
+        if (rand() % 12 == 0) env.hour = rand() % 24, tape_do(&(tape_order_t){ rec.state == TAPE_RESTS ? TAPE_RECORD : TAPE_STOP, 0, 0, "" });
         if (rand() % 40 == 0) ms += rand() % 200000;
         if (rand() % 5 == 0) { talk.state = rand() % 6; talk.level = rand() % 100 / 100.f; talk.why = "The server hung up."; talk.replay = rand() % 2; const char *a = SAY + rand() % 200; strcpy(talk.heard, rand() % 3 ? "How far away is the moon right now?" : ""); strcpy(talk.said, rand() % 3 ? a : ""); talk.now = talk.said[0] ? rand() % strlen(a) : 0; strcpy(ui_server, rand() % 5 ? "192.168.1.20" : ""); }
         if (rand() % 25 == 0 && ui_card_idle()) { while (ngiven) free(given[--ngiven]); int k = card.n; card.n = rand() % 2 && getenv("APP"); card.state = card.n ? CARD_READY : rand() % 2; (void)k; ui_shelf(&card); if (lib) dlclose(lib); lib = 0; wanted = -1; }
         ui_down(x, y, ms);
-        for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; deliver(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
+        for (int k = 1; k <= hold; k++) { if (kind >= 5) ui_move(x + (tx - x) * k / hold, y + (ty - y) * k / hold, ms); left = rand() % 3; ms += 1000 / 60.; deliver(); tape_goes_on(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
         if (rand() % 20) ui_up();
         if (rand() % 6 == 0) { env.light[0] = (rand() % 21 - 10) / 10.f; env.light[1] = (rand() % 21 - 10) / 10.f; env.tilt[0] = env.light[0]; }
         if (rand() % 6 == 0) { env.min = rand() % 60; env.hour = rand() % 24; env.battery = rand() % 101 - 1; }
-        for (int k = rand() % 60; k-- > 0;) { left = rand() % 3; ms += 1000 / 60.; deliver(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
+        for (int k = rand() % 60; k-- > 0;) { left = rand() % 3; ms += 1000 / 60.; deliver(); tape_goes_on(); paint(ui_frame(1 / 60.f, ms), fb); ui_prefetch(few); }
         paint(ui_frame(0, ms), fb); // lifting the finger changes the lens at once
         memcpy(full, fb, sizeof fb);
         ui_redraw(); paint(ui_frame(0, ms), full);
@@ -266,7 +343,7 @@ int main(int c, char **v)
     if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
     card_in();
-    if (reading() || wishes() || networks()) return 1;
+    if (reading() || wishes() || networks() || taping()) return 1;
     strcpy(ui_server, "192.168.1.20");
     if (!strncmp(v[2], "fuzz", 4)) return fuzz(atoi(v[2] + 4), v[3]) != 0;
     f = fopen(v[2], "r");
@@ -293,6 +370,9 @@ int main(int c, char **v)
         if (cmd == 'A') { char w[TALK_SERVER] = ""; sscanf(line, "A %47s", w); strcpy(ui_server, w); }
         if (cmd == 'I') { extern void ui_timer(int, const char *); char w[20] = ""; sscanf(line, "I %*d %14s", w); ui_timer((int)a[0], w); }
         if (cmd == 'K') { wish_t w = { WISH_START, 0, (int)a[0] }; char how[WISH_ANSWER]; sscanf(line, "K %*d %14s", w.timer); ui_wish(&w, how, sizeof how); }
+        if (cmd == 'R') { if (a[0] < 0) { rec = (rec_t){ 0 }; tapes = (tapes_t){ 0 }; } else tapes_there((int)a[0]); }
+        if (cmd == 'Y') { rec.state = TAPE_RESTS; rec.why = "The card is full. This much is saved."; }
+        if (cmd == 'Z') { settings_t s = ui_settings(); s.bell = a[0] > 0; s.twelve = a[1] > 0; ui_load(&s); }
         if (cmd == 'B') ui_home();
         if (cmd == 'E') ui_anywhere = a[0] > 0;
         if (cmd == 'X') ms += a[0] * 1000;

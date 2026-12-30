@@ -22,10 +22,13 @@ static volatile float volume;
 /* ---------- speech in and out: rings in PSRAM, one writer and one reader each ---------- */
 typedef struct { int16_t *s; unsigned size; atomic_uint in, out; } ring_t; // in and out only grow. size is a power of two
 #define SAID 65536            // 2.7 s to play
-#define HEARD 32768           // 1.4 s from the microphone
+#define HEARD 65536           // 2.7 s from the microphone, as a memory card may take a while
 #define AHEAD (SOUND_HZ / 4)  // so much is there before a voice starts, so that it does not stutter
 static ring_t said, heard;
 static atomic_bool listening, said_all, running;
+static atomic_uint lost;
+static TaskHandle_t volatile borrower; // 0: whoever asks
+static bool mine(void) { return !borrower || borrower == xTaskGetCurrentTaskHandle(); }
 static atomic_uint forget; // everything before this place in said is no longer wanted
 static volatile float loudness;
 static unsigned filled(ring_t *r) { return atomic_load(&r->in) - atomic_load(&r->out); }
@@ -105,12 +108,14 @@ static void listen(int *skip)
         float v = sqrtf(sum / n) / 32768;
         low = v > low ? v : low + (v - low) * .04f; // up at once, down slowly
         loudness = low;
-        put(&heard, in, n);
+        n -= put(&heard, in, n);
+        if (n) atomic_fetch_add(&lost, n);
     }
 }
 static void player(void *arg)
 {
     static int16_t out[BLOCK];
+    static int64_t rings; // the alarm sounds until then
     knock_t k;
     for (;;) {
         xQueuePeek(knocks, &k, portMAX_DELAY);
@@ -124,12 +129,12 @@ static void player(void *arg)
         quiet_blocks(10); // let the output settle before the amplifier hears it
         if (!ok) ESP_LOGW(TAG, "sound chip not answering");
         for (int64_t last = esp_timer_get_time(); esp_timer_get_time() - last < 1500000;) {
-            bool on = atomic_load(&listening), loud = !on && volume > 0; // the microphone would hear the speaker
+            bool on = atomic_load(&listening), loud = volume > 0 && (!on || esp_timer_get_time() < rings); // the microphone would hear the speaker. The alarm is worth it
             if (loud != amp) { amp = loud; if (amp) quiet_blocks(1); gpio_set_level(PIN_AMP, amp); if (amp) quiet_blocks(4); }
             if (on && !was) skip = SOUND_HZ / 10; // until the filters and the amplifier have settled
             was = on;
             if (on) { listen(&skip); last = esp_timer_get_time(); }
-            while (xQueueReceive(knocks, &k, 0)) { last = esp_timer_get_time(); if (k.pitch > 0) sound_knock(&k); else sound_chime(k.pitch == 0); }
+            while (xQueueReceive(knocks, &k, 0)) { last = esp_timer_get_time(); if (k.pitch > 0) { if (!on) sound_knock(&k); } else { sound_chime(k.pitch == 0); rings = k.pitch == 0 ? last + 1900000 : 0; } }
             if (sound_mix(out, BLOCK, volume)) last = esp_timer_get_time();
             if (speech(out)) last = esp_timer_get_time();
             size_t w;
@@ -173,21 +178,37 @@ static void start(void) { xQueueSend(knocks, &(knock_t){ .pitch = 1 }, 0); }
 
 void speaker_listen(bool on)
 {
-    if (!knocks) return;
-    if (on && !atomic_load(&listening)) { empty(&heard); loudness = 0; } // nobody else reads or writes it now
+    if (!knocks || !mine()) return;
+    if (on && !atomic_load(&listening)) { empty(&heard); loudness = 0; atomic_store(&lost, 0); } // nobody else reads or writes it now
     atomic_store(&listening, on);
     if (on) start();
 }
-bool speaker_heard(int16_t *out, int n) { return knocks && filled(&heard) >= (unsigned)n && take(&heard, out, n) == n; }
+bool speaker_heard(int16_t *out, int n) { return knocks && mine() && filled(&heard) >= (unsigned)n && take(&heard, out, n) == n; }
 float speaker_loudness(void) { return loudness; }
+static bool audible(void) { return volume > 0 || (borrower && atomic_load(&running)); } // a recording goes on when the volume is turned down
 int speaker_say(const int16_t *s, int n)
 {
-    if (!knocks || volume <= 0) return n; // nothing to hear, but the answer still goes on
+    if (!knocks || !mine() || !audible()) return n; // nothing to hear, but the answer still goes on
     atomic_store(&said_all, false);
     n = put(&said, s, n);
     if (!atomic_load(&running)) start(); // called often enough to try again
     return n;
 }
-void speaker_said(void) { atomic_store(&said_all, true); }
-void speaker_hush(void) { atomic_store(&forget, atomic_load(&said.in)); }
-bool speaker_saying(void) { return knocks && volume > 0 && filled(&said) > 0 && atomic_load(&said.in) != atomic_load(&forget); }
+void speaker_said(void) { if (mine()) atomic_store(&said_all, true); }
+void speaker_hush(void) { if (mine()) atomic_store(&forget, atomic_load(&said.in)); }
+bool speaker_saying(void) { return knocks && mine() && audible() && filled(&said) > 0 && atomic_load(&said.in) != atomic_load(&forget); }
+int speaker_waiting(void)
+{
+    const unsigned in = atomic_load(&said.in), a = in - atomic_load(&said.out), b = in - atomic_load(&forget);
+    return a < b ? a : b;
+}
+unsigned speaker_lost(void) { return atomic_load(&lost); }
+void speaker_borrow(bool on)
+{
+    if (!on && borrower != xTaskGetCurrentTaskHandle()) return;
+    if (on) borrower = xTaskGetCurrentTaskHandle();
+    atomic_store(&listening, false);
+    speaker_hush();
+    if (!on) borrower = 0;
+}
+bool speaker_lent(void) { return borrower; }

@@ -268,6 +268,11 @@ static void assistant(void) // passes news both ways
     if (ui_server[0]) nvs_set_str(store, "server", ui_server); else nvs_erase_key(store, "server");
     nvs_commit(store);
 }
+static void recordings(void) // passes news both ways
+{
+    recorder_read(&rec);
+    recorder_list(&tapes);
+}
 static int utc_offset = UTC_OFFSET * 3600;
 static void online_start(void) // the network, the town and the time zone from last time
 {
@@ -291,6 +296,7 @@ static void online_start(void) // the network, the town and the time zone from l
 }
 static void restart(void)
 {
+    recorder_finish();
     if (store && memcmp(ui_order(), &kept_order, sizeof kept_order)) nvs_set_blob(store, "order", ui_order(), sizeof(order_t));
     settings_t s = ui_settings();
     if (store) { nvs_set_blob(store, "settings", &s, sizeof s); nvs_commit(store); }
@@ -302,6 +308,7 @@ static void on_system(int what)
     if (what == SYS_SPEED) { env.speed = !env.speed; env.note[0] = 0; if (env.speed) strcpy(env.note, "Speed display on"); }
     if (what == SYS_RESTART) restart();
     if (what == SYS_ERASE) { // the whole area, so that nothing of the password is left
+        recorder_finish();
         if (store) nvs_close(store);
         nvs_flash_deinit();
         ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase());
@@ -443,6 +450,8 @@ void app_main(void)
     ui_app_alloc = card_alloc;
     ui_card_look = card_look;
     card_start();
+    recorder_start();
+    ui_tape = recorder_ask;
     ESP_LOGI(TAG, "free: %u KB internal, %u KB PSRAM", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >> 10, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >> 10);
 
     for (int i = 0; i < NBUF; i++) drawn[i] = xSemaphoreCreateBinary();
@@ -487,6 +496,7 @@ void app_main(void)
         online(off);
         apps();
         assistant();
+        recordings();
         if (ui_talking()) touched = start; // nobody has to touch the screen while they talk
         if (net.update.state == UP_READY) { if (!ready_at) ready_at = start; else if (start - ready_at > 2000000) restart(); } // the new launcher is in
         if (ui_ringing(start / 1e3)) { // a timer ran out: the screen comes on and stays on
