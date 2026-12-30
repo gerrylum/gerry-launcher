@@ -52,7 +52,7 @@ static void test_frame(double ms)
     os->log(line);
     if (w + 1 < WAYS) { test_way(w + 1); return; }
     test.pick = -1;
-    for (int i = 0; i < WAYS && test.pick < 0; i++) if (test.got[LIKED[i]].fps >= 40) test.pick = LIKED[i];
+    for (int i = 0; i < WAYS && test.pick < 0; i++) if (test.got[LIKED[i]].fps >= 37) test.pick = LIKED[i];
     if (test.pick < 0) { test.pick = 0; for (int i = 1; i < WAYS; i++) if (test.got[i].fps > test.got[test.pick].fps) test.pick = i; }
     G.immortal = false; G.state = TITLE; page = TABLE;
 }

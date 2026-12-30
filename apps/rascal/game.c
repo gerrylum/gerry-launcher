@@ -13,27 +13,30 @@ float rnd1(uint32_t *s)
 static float R(void) { return rnd1(&G.r); }
 int game_metres(void) { return (int)(G.far / 2); }
 int game_score(void) { return game_metres() + G.bonus; }
+static float hard(float z) { return MAX(0, z) / (MAX(0, z) + 900); } // 0 at the start, half way after 450 metres, and it never stops growing towards 1
+static float speed(float z) { return 8.6f + 13 * hard(z); }
 static void fish(roof_t *b, float x, float y, float z) { if (b->nfish < FISH) b->fish[b->nfish++] = (thing_t){ x, y, z, false }; }
 static void fill(roof_t *b, bool first)
 {
-    float z = b->z + (first ? 24 : 6 + G.speed * .55f), end = b->z + b->l - 4 - G.speed * .25f;
+    float z = b->z + (first ? 24 : 6 + speed(b->z) * .55f), end = b->z + b->l - 4 - speed(b->z) * .25f;
     b->nrows = b->nfish = b->nbirds = 0;
     b->plank = false;
     while (z < end && b->nrows < ROWS) {
-        const float q = R();
+        const float h = hard(z), q = R(), all = mixf(.12f, .36f, h), wash = all + mixf(.2f, .3f, h), birds = wash + mixf(.26f, .03f, h);
         const int L = (int)(R() * 3);
         row_t o = { .z = z };
-        if (q < .3f) { o.k[L] = TALL; if (R() < .6f) o.k[(L + 1) % 3] = R() < .5f ? TALL : POT; }
-        else if (q < .55f) for (int i = 0; i < 3; i++) o.k[i] = i == L && R() < .5f ? TALL : POT;
-        else if (q < .82f) { o.wash = true; o.s = (uint32_t)(R() * 1e6f); }
-        else for (int i = 0; i < 4 && b->nbirds < BIRDS; i++) b->bird[b->nbirds++] = (thing_t){ lane_x(L) + (R() - .5f) * .9f, b->y, z + i * .5f, false };
+        if (q < all) { // jump: further on, only one of the three is low enough
+            for (int i = 0; i < 3; i++) o.k[i] = i != L && R() < h * .9f ? TALL : POT;
+        } else if (q < wash) { o.wash = true; o.s = (uint32_t)(R() * 1e6f); }
+        else if (q < birds) for (int i = 0; i < 4 && b->nbirds < BIRDS; i++) b->bird[b->nbirds++] = (thing_t){ lane_x(L) + (R() - .5f) * .9f, b->y, z + i * .5f, false };
+        else { o.k[L] = TALL; if (R() < mixf(.3f, 1, h)) o.k[(L + 1) % 3] = R() < mixf(.3f, .9f, h) ? TALL : POT; }
         b->row[b->nrows++] = o;
         int lane = -1, pot = L;
         for (int i = 2; i >= 0; i--) { if (!o.k[i]) lane = i; if (o.k[i] == POT) pot = i; }
         const bool hop = !o.wash && lane < 0;
         const int F = o.wash ? L : hop ? pot : lane;
         for (int i = -2; i < 3; i++) fish(b, lane_x(F), b->y + (hop ? 1.75f - i * i * .22f : .5f), z + i * 1.05f);
-        z += G.speed * 1.05f + 2 + R() * 3;
+        z += speed(z) * mixf(1.2f, .62f, h) + 2 + R() * 3;
     }
 }
 static void more(void)
@@ -42,10 +45,10 @@ static void more(void)
     while (G.nroofs < ROOFS) {
         roof_t *l = &G.roof[G.nroofs - 1], *b = l + 1;
         if (l->z + l->l > G.z + 72) break;
-        const float gap = G.speed * (.27f + R() * .12f);
-        b->y = clampf(l->y + (R() - .5f) * 1.3f, -1, 1); b->z = l->z + l->l + gap; b->l = 24 + R() * 26; b->s = (uint32_t)(R() * 1e6f);
+        const float e = l->z + l->l, h = hard(e), v = speed(e), gap = v * mixf(.24f + R() * .1f, .36f + R() * .12f, h);
+        b->y = clampf(l->y + (R() - .5f) * 1.3f, -1, 1); b->z = l->z + l->l + gap; b->l = (24 + R() * 26) * MIN(1.8f, v / 8.6f); b->s = (uint32_t)(R() * 1e6f);
         fill(b, false);
-        const bool plank = R() < .45f;
+        const bool plank = R() < mixf(.55f, .2f, h);
         const int L = (int)(R() * 3);
         if (plank) { b->plank = true; b->plank_lane = L; b->pz0 = b->z - gap - .3f; b->pz1 = b->z + .3f; b->pya = l->y; b->pyb = b->y; }
         else for (int i = 0; i < 4; i++) fish(b, lane_x(L), mixf(l->y, b->y, i / 3.f) + 1.25f + (i == 1 || i == 2 ? .43f : 0), b->z - gap + gap * i / 3);
@@ -117,7 +120,7 @@ void game_step(float dt)
         if (G.dead > .95f) { G.state = OVER; G.dead = 0; }
         return;
     }
-    G.speed = MIN(15.5f, 8.6f + G.z / 130); G.z += G.speed * dt; G.far = G.z; G.phase += dt * G.speed / 4; G.phase -= (int)G.phase;
+    G.speed = speed(G.z); G.z += G.speed * dt; G.far = G.z; G.phase += dt * G.speed / 4; G.phase -= (int)G.phase;
     G.slide = MAX(0, G.slide - dt); G.buffer = MAX(0, G.buffer - dt); G.coyote = G.ground ? .08f : MAX(0, G.coyote - dt);
     const float ox = G.x;
     G.x += (lane_x(G.lane) - G.x) * MIN(1, dt * 13 / (1 + dt * 6.5f)); G.vx = (G.x - ox) / MAX(dt, .001f);
