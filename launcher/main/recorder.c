@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "card.h"
+#include "clear.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -21,7 +22,6 @@
 #include "freertos/task.h"
 #include "sdcard.h"
 #include "speaker.h"
-#include "talk.h"
 
 #define FOLDER SD_PATH "/recordings"
 #define PIECE 4096                 // bytes that go to the card at a time, 85 ms
@@ -45,7 +45,8 @@ static char name[TAPE_NAME];
 static uint8_t *piece;                  // in internal memory, which the card reader needs
 static uint32_t bytes;                  // recorded, or still to be played
 static int64_t since, safe_at;
-static louder_t even;
+static clear_t *clear;                  // in PSRAM, only while it records
+static small_t small;
 static int begun, fed, out_n, out_at;   // playing: where it began in ms; samples handed over since; what is in piece
 static bool all_said;
 static int turn;                        // of the last order to play. The screens learn of it together with how it went
@@ -84,6 +85,8 @@ static void put_away(void) // everything that is only needed while it records or
     file = -1;
     heap_caps_free(piece);
     piece = 0;
+    heap_caps_free(clear);
+    clear = 0;
     speaker_borrow(false);
     sd_let_go();
 }
@@ -122,11 +125,11 @@ static void record(void)
     if (sd_state() != CARD_READY) { sd_let_go(); rest("There is no memory card."); return; }
     SET(now.state = TAPE_STARTS; now.ms = 0; now.level = 0; now.why = 0);
     bytes = 0;
-    even = (louder_t){ 1, 0 };
     speaker_borrow(true);
     speaker_listen(true); // first, as what is said while the file is made waits in memory
     since = safe_at = esp_timer_get_time();
-    if (!get_piece()) { put_away(); rest("There isn\2t enough memory."); return; }
+    if (!clear && (clear = heap_caps_malloc(clear_size(), MALLOC_CAP_SPIRAM))) clear_start(clear);
+    if (!get_piece() || !clear) { put_away(); rest("There isn\2t enough memory."); return; }
     if (!create()) {
         const bool full = errno == ENOSPC, made = file >= 0;
         put_away();
@@ -138,7 +141,12 @@ static void done(const char *why) // keeps what there is
 {
     speaker_listen(false);
     bool ok = !why;
-    for (int n = 256; ok && speaker_heard((int16_t *)piece, n);) { talk_even(&even, (int16_t *)piece, n); if ((ok = store(piece, n * 2))) bytes += n * 2; }
+    enum { REST = 2 * CLEAR_STEP };
+    for (int late = CLEAR_LATE; ok && late > 0;) { // what is still in memory, then silence, which pushes out the last words
+        if (!speaker_heard((int16_t *)piece, REST)) { memset(piece, 0, REST * 2); late -= REST; }
+        clear_voice(clear, (int16_t *)piece, REST);
+        if ((ok = store(piece, REST * 2))) bytes += REST * 2;
+    }
     const uint32_t lost = speaker_lost();
     speaker_borrow(false); // the assistant may be waiting for the microphone
     if (lost) ESP_LOGW(TAG, "%u samples lost, the card was too slow", (unsigned)lost);
@@ -165,7 +173,7 @@ static void hear(void)
         return;
     }
     const float l = speaker_loudness();
-    talk_even(&even, (int16_t *)piece, PIECE / 2);
+    clear_voice(clear, (int16_t *)piece, PIECE / 2);
     if (!store(piece, PIECE)) { done(errno == ENOSPC ? "The card is full. This much is saved." : "The card can\2t be written any more."); return; }
     bytes += PIECE;
     SET(now.state = TAPE_RECORDS; now.level = l; now.beat++; now.ms = bytes / (TAPE_HZ / 500));
@@ -200,6 +208,7 @@ static void play(const tape_order_t *o)
     uint32_t at = (uint32_t)o->ms * (TAPE_HZ / 1000) * 2;
     if (at > bytes) at = bytes;
     fed = out_n = out_at = 0;
+    small = (small_t){ 0 };
     all_said = false;
     bytes -= at;
     if (lseek(file, from + at, SEEK_SET) < 0) { put_away(); rest(BAD_READ); return; }
@@ -219,6 +228,7 @@ static void say(void)
         if (read(file, piece, n) != n) { speaker_hush(); put_away(); SET(now.known = false); rest(BAD_READ); return; }
         bytes -= n;
         out_n = n / 2; out_at = 0;
+        clear_play(&small, (int16_t *)piece, out_n);
         return;
     }
     const int ms = begun + (fed - speaker_waiting()) / (TAPE_HZ / 1000);
