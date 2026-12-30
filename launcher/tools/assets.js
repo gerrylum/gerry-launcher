@@ -12,8 +12,7 @@ const r=await p.evaluate(()=>{
  for(const a of mine)for(let w=40;w<=78;w+=2)add(w===40?'APP_'+a.id:'',a.id,w);
  for(const k of ['wifi','bt','bell'])for(const c of 'wk')add(k+'_'+c,k+'-'+c,38);
  for(const k of ['sun','vol'])add(k,k+'-k',34);
- add('art_80','art',80);add('art_144','art',144);
- add('prev','prev-w',44);add('next','next-w',44);add('play','play-k',38);add('pause','pause-k',38);add('lamp_w','lights-w',46);add('lamp_k','lights-k',46);add('mic','voice-k',38);
+ add('mic','voice-k',38);
  for(let i=0;i<3;i++){thumb(i);add(i?'':'thumb','th'+i,100)}
  // clock digits, cropped to the rows that hold ink
  const dig=[...'0123456789:'].map(c=>{const g=glyphs[c];let y0=g.h,y1=0;for(let i=0;i<g.a.length;i++)if(g.a[i]){const y=i/g.w|0;y0=Math.min(y0,y);y1=Math.max(y1,y+1)}

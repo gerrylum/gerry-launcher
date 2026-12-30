@@ -5,7 +5,7 @@ const {chromium}=require(process.env.PLAYWRIGHT||'playwright');const fs=require(
 await p.goto(url);await p.waitForTimeout(3000);await p.evaluate(()=>{self.requestAnimationFrame=()=>0});
 const r=await p.evaluate(lines=>{let t=1e6;const wall=new Date(2026,11,28,21,8).getTime(),shots={};clock=t;let at=[0,0];
  const b64=u=>{let o='';for(let i=0;i<u.length;i+=32768)o+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(o)};
- Object.values(S).forEach(s=>{s.x=s.t;s.v=0;s.held=false});lastSec=0;st.song=74;
+ Object.values(S).forEach(s=>{s.x=s.t;s.v=0;s.held=false});
  const f=()=>{t+=1000/60;frame(1/60,t,wall,true)};
  for(const l of lines){const [c,...a]=l.split(' '),n=a.map(Number);
   if(c==='F')for(let i=0;i<n[0];i++)f();

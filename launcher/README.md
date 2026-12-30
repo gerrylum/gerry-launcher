@@ -1,18 +1,18 @@
 # Glass launcher for the Waveshare ESP32-S3-Touch-AMOLED-1.8 V2
 
-Version 1.1.8 makes recordings clearer. Version 1.1.7 added the voice recorder. In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
+Version 1.1.9 takes out the sample apps: music, activity, lights, calendar and level. Version 1.1.8 makes recordings clearer. Version 1.1.7 added the voice recorder. In version 1.1.6 the Assistant sets timers. Version 1.1.5 lets it work away from home, and remembers up to six Wi-Fi networks. Version 1.1.4 has a new Timer app: several timers with an alarm, and a stopwatch. Versions 1.1.1 to 1.1.3 fix how the Assistant hears you: the microphone recorded at half speed, and quiet voices and pauses got lost. Version 1.1.0 added it: ask out loud and hear the answer. Versions started over at 1.0.0, which followed launcher 8. Settings scroll and hold a lot more, and new launchers install over Wi-Fi. Apps come from the memory card since launcher 6. V2 board only: a V1 board has a different display chip and touch address, and this build stops with a message on the serial port.
 
 ## Install
 From launcher 8 on, new launchers come over Wi-Fi: Settings, Updates. Launcher 8 only finds 1.0.0, which it shows as "Version 9"; the next one comes after that. Boards with launcher 2 to 7 need the cable once, because the flash memory is divided differently since.
 
-- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.7-start.bin 0x10000 glass-launcher-1.1.7-update.bin`. Both files are needed.
-- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.7.bin`. This resets the saved settings, the Wi-Fi password included.
+- Coming from launcher 2 to 7, this keeps the settings: `python -m esptool --chip esp32s3 -p COM5 -b 460800 write_flash 0x0 glass-launcher-1.1.9-start.bin 0x10000 glass-launcher-1.1.9-update.bin`. Both files are needed.
+- On any other board, or to start over: `write_flash 0x0 glass-launcher-1.1.9.bin`. This resets the saved settings, the Wi-Fi password included.
 
 If the port does not connect, hold BOOT while plugging in the USB cable, then try again. Once a launcher was installed over Wi-Fi, only use the full file at 0x0 with the cable: the board may be running from the other half of its memory, and then the file at 0x10000 is not the one that starts.
 
 ## Use
 - The glass lens follows your finger.
-- Swipe sideways on the home screen to change the card.
+- Tap the weather on the home screen for the hours ahead.
 - Swipe up for all apps, and down to close them.
 - Swipe down on the home screen for controls, and up to close them.
 - Hold a finger still on an empty place to change the wallpaper.
@@ -31,10 +31,6 @@ If the port does not connect, hold BOOT while plugging in the USB cable, then tr
 - Memory card: FAT32, 32 GB or less. Apps are single files in a folder named `apps`. Up to twelve show up. The very first goes to the front of the home screen, later ones to the end. A card may be put in or taken out at any time. Settings, Card says what is on it and what is wrong with files that do not show up.
 - Dice (on the card): tap to roll, or shake the board. Drag on the tray to push the dice around. The left button picks the kind (d4 to d20) and number (1 to 6) of dice, or Percentile: two ten-sided dice, one with 00 to 90 and one with 0 to 9, for 1 to 100 (00 and 0 is 100). The right button picks the look, with your own colours and lettering under Mine. The choice is saved. Every bounce makes a knock: the Sounds switch and the volume slider are in the controls (swipe down on the home screen).
 - Unless changed in Settings, the screen dims after 30 seconds without touch and turns off after 2 minutes on battery or 10 minutes on USB. A touch, BOOT or picking the board up wakes it. Picked up and not touched, it turns off again after 10 seconds.
-
-## Real and sample content
-Real: Assistant, dice, sound and volume, touch, tilt, clock and date, weather, Wi-Fi, battery, brightness, timers and stopwatch, recorder, wallpaper.
-Sample: music, steps, calendar and lights.
 
 ## Network
 - 2.4 GHz networks only, which is all this chip can receive. No sign-in pages, as in hotels.
@@ -72,7 +68,7 @@ Then set `websocket: wss://<name>.<tailnet>.ts.net/<KEY>/` under `server:` in `d
 - Versions are major.minor.patch, like 1.0.0. Boards only compare the build number, which goes up by one with every release. Launcher 8 was number 8, and 1.0.0 is number 9.
 - What protects a download is the secure connection to GitHub. Releases are not signed separately, so whoever can publish a release in this repository can install software on the boards.
 - To publish one: write the new version in `version.txt`, raise the number in `build.txt` by one, change `notes.txt` (up to four lines of 39 plain letters, shown on the board) and merge into main. The workflow builds it and makes the release.
-- The launcher may be up to 8,128 KB. It has about 550 KB to spare.
+- The launcher may be up to 8,128 KB. It has about 1,700 KB to spare.
 
 ## Build
 ESP-IDF 5.5.1: `git submodule update --init` once, which gets the source of Opus (BSD license), then `idf.py build`. The clock first starts from the build time at UTC-6; change `UTC_OFFSET` in `main/CMakeLists.txt` for another zone. `tools/assets.js` makes `main/assets.bin` from the browser mockup, and `tools/keys.js` makes `main/keys.bin`, the letters of the keyboard. Fonts are under the SIL Open Font License.

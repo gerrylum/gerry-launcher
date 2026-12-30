@@ -21,10 +21,12 @@ typedef struct {
     int card_free;                   // MB on the memory card, -1 if not known
     int sec;                         // of the clock
 } env_t;
-typedef struct { uint8_t wall, wifi, bt, bell, lamps, brightness, volume; uint8_t old_dice[6];
-    uint8_t dim, off, off_usb, raise, twelve, zone, look, timer[3]; } settings_t; // what is worth remembering. Only add at the end. bt: no longer used. old_dice: from when the dice were part of the launcher
+typedef struct { uint8_t wall, wifi, bt, bell, old_lamps, brightness, volume; uint8_t old_dice[6];
+    uint8_t dim, off, off_usb, raise, twelve, zone, look, timer[3]; } settings_t; // what is worth remembering. Only add at the end. bt, old_lamps: no longer used. old_dice: from when the dice were part of the launcher
 #define MAX_KNOWN 32
-typedef struct { struct { char id[13]; uint8_t hidden; } app[MAX_KNOWN]; } order_t; // the apps in the order of the sheet, also those of a card that is not in. The launcher's own are "#0" to "#9"
+typedef struct { struct { char id[13]; uint8_t hidden; } app[MAX_KNOWN]; } order_t; // the apps in the order of the sheet, also those of a card that is not in. The launcher's own are "#1", "#2", "#5", "#8" and "#9"
+
+enum { APP_WEATHER = IMG_APP_WEATHER / 20, APP_TIMER = IMG_APP_TIMER / 20, APP_RECORDER = IMG_APP_VOICE / 20, APP_SETTINGS = IMG_APP_SETTINGS / 20, APP_ASSISTANT = IMG_APP_ASSISTANT / 20 }; // the launcher's own apps, in the order of APP. Those of the card follow from APPS on
 
 extern env_t env;
 extern net_t net;          // set by the network code

@@ -2,7 +2,7 @@
 // that redrawing only what changed gives the same picture as redrawing everything.
 // cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c main/tape.c main/clear.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
-// and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 10.
+// and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 5, as APPS says.
 #include "ui.h"
 #include "clear.h"
 #include <dlfcn.h>
@@ -146,6 +146,27 @@ static int taping(void) // the files of the recorder
     tape_remove(&t, t.t[50].file); tape_remove(&t, "nothing");
     if (t.n != 99) bad++;
     printf("recordings: %d wrong\n", bad);
+    return bad;
+}
+static int orders(void) // the saved order of a launcher that had more apps
+{
+    static const struct { const char *was, *is; } O[] = {
+        { "", "9 1 2 5 8" }, { "dice 9 1 2 0 3 4 5 6 7 8", "dice 9 1 2 5 8" }, { "0 3 4 6 7", "9 1 2 5 8" },
+        { "7 8 -6 dice -5 3 2 0 1 4 9", "8 dice -5 2 1 9" }, { "2 0 1 3 4 5 6 7 8", "9 2 1 5 8" }, { "0 -8 1 other 2 5 9", "8 1 other 2 5 9" } };
+    int bad = 0;
+    for (int i = 0; i < (int)(sizeof O / sizeof *O); i++) {
+        char was[80], is[80] = "";
+        order_t *o = ui_order();
+        int n = 0;
+        memset(o, 0, sizeof *o);
+        strcpy(was, O[i].was);
+        for (char *t = strtok(was, " "); t; t = strtok(0, " "), n++) { o->app[n].hidden = *t == '-'; t += *t == '-'; snprintf(o->app[n].id, 13, *t <= '9' ? "#%s" : "%s", t); }
+        ui_shelf(&card);
+        for (int k = 0; k < MAX_KNOWN && o->app[k].id[0]; k++) snprintf(is + strlen(is), sizeof is - strlen(is), "%s%s%s", k ? " " : "", o->app[k].hidden ? "-" : "", o->app[k].id + (o->app[k].id[0] == '#'));
+        if (strcmp(is, O[i].is)) bad++, printf("order \"%s\" became \"%s\"\n", O[i].was, is);
+    }
+    memset(ui_order(), 0, sizeof(order_t));
+    printf("orders: %d wrong\n", bad);
     return bad;
 }
 static int bake_every = 1, frames, stale;
@@ -324,19 +345,19 @@ static int fuzz(int seed, const char *dir) // random fingers, tilt and time; the
         if (kind < 5) tx = x, ty = y;
         if (kind == 9) { x = 184; tx = 184; y = 440; ty = 150; }
         if (rand() % 8 == 0) { net.state = rand() % 7; net.naps = rand() % 9; for (int k = 0; k < 9; k++) { net.ap[k].saved = rand() % 2; net.ap[k].rssi = rand() % 4 ? -50 - rand() % 40 : 0; } net.find = rand() % 4; net.ntowns = rand() % 3; net.scanning = rand() % 2; net.has_weather = rand() % 2; net.weather.code = rand() % 100; }
-        if (rand() % 12 == 0) { extern void ui_keys(int); ui_open(8); ui_keys(rand() % 3); }
+        if (rand() % 12 == 0) { extern void ui_keys(int); ui_open(APP_SETTINGS); ui_keys(rand() % 3); }
         if (rand() % 6 == 0) { extern void ui_page(int); ui_page(7 + rand() % 9); }
         if (rand() % 10 == 0) net.update = (update_t){ .state = rand() % 7, .percent = rand() % 101, .release = { .version = 8 + rand() % 3, .name = "1.1.0", .note = { "One", "Two" } }, .why = "Why" };
-        if (rand() % 12 == 0) { int a = (int[]){ 8, 1, 9, 10, 10 }[rand() % 5]; if (a < 10 || card.n) ui_open(a); }
+        if (rand() % 12 == 0) { int a = (int[]){ APP_SETTINGS, APP_WEATHER, APP_ASSISTANT, APPS, APPS }[rand() % 5]; if (a < APPS || card.n) ui_open(a); }
         if (rand() % 9 == 0) { extern void ui_timer(int, const char *); ui_timer(1 + rand() % 40, rand() % 2 ? "Tea" : ""); }
-        if (rand() % 7 == 0) ui_open(2);
+        if (rand() % 7 == 0) ui_open(APP_TIMER);
         if (rand() % 9 == 0) {
             wish_t w = { rand() % 3, 0, rand() % 400 };
             char how[WISH_ANSWER];
             strcpy(w.timer, (const char *[]){ "", "Tea", "1", "3", "all", "Oven" }[rand() % 6]); strcpy(w.action, (const char *[]){ "pause", "resume", "add", "cancel" }[rand() % 4]);
             ui_wish(&w, how, sizeof how);
         }
-        if (rand() % 7 == 0) ui_open(5);
+        if (rand() % 7 == 0) ui_open(APP_RECORDER);
         if (rand() % 30 == 0) tapes_there(rand() % 12);
         if (rand() % 25 == 0) { rec.card = !rec.card; rec.known = false; tapes = on_card = (tapes_t){ 0 }; rec.state = TAPE_RESTS; }
         if (rand() % 12 == 0) rec.why = "The card is full. This much is saved.";
@@ -382,6 +403,7 @@ int main(int c, char **v)
     for (int i = 0; i < HOURS; i++) { net.weather.hour[i] = 15 + i; net.weather.tenths[i] = T[i]; }
     if (!ui_init(d, letters, grab)) return puts("bad assets"), 1;
     printf("memory %zu KB\n", used >> 10);
+    if (orders()) return 1;
     card_in();
     if (reading() || wishes() || networks() || taping() || clearing()) return 1;
     strcpy(ui_server, "192.168.1.20");

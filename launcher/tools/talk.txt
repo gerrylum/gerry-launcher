@@ -1,7 +1,7 @@
 # The assistant. Q: state, level, 0: nothing heard yet, -1: nor later, so it can be played, 1: a question, more: an answer that is being spoken from there on. A: server address. Q1 and Q4 follow a tap, as talk.c would answer.
 F 80
 A
-T 9
+T 4
 F 90
 P talk_new
 D 184 312
@@ -63,7 +63,7 @@ F 5
 Q 4 0 -1
 F 40
 P talk_replaying
-T 8
+T 3
 F 60
 D 184 360
 M 184 100 300
