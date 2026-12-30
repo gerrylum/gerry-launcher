@@ -68,7 +68,7 @@ Then set `websocket: wss://<name>.<tailnet>.ts.net/<KEY>/` under `server:` in `d
 - Versions are major.minor.patch, like 1.0.0. Boards only compare the build number, which goes up by one with every release. Launcher 8 was number 8, and 1.0.0 is number 9.
 - What protects a download is the secure connection to GitHub. Releases are not signed separately, so whoever can publish a release in this repository can install software on the boards.
 - To publish one: write the new version in `version.txt`, raise the number in `build.txt` by one, change `notes.txt` (up to four lines of 39 plain letters, shown on the board) and merge into main. The workflow builds it and makes the release.
-- The launcher may be up to 8,128 KB. It has about 550 KB to spare.
+- The launcher may be up to 8,128 KB. It has about 1,700 KB to spare.
 
 ## Build
 ESP-IDF 5.5.1: `git submodule update --init` once, which gets the source of Opus (BSD license), then `idf.py build`. The clock first starts from the build time at UTC-6; change `UTC_OFFSET` in `main/CMakeLists.txt` for another zone. `tools/assets.js` makes `main/assets.bin` from the browser mockup, and `tools/keys.js` makes `main/keys.bin`, the letters of the keyboard. Fonts are under the SIL Open Font License.
