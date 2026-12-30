@@ -88,6 +88,7 @@ static bool step(float dt, double ms)
     if (page == PLAY) {
         if (G.heard.bonk) knock(14, 1, false);
         else if (G.heard.land) knock(2.5f, 1.3f, false);
+        if (G.heard.crack) knock(16, 1.7f, true);
         if (G.heard.fish) knock(5, 2.4f, true);
     }
     memset(&G.heard, 0, sizeof G.heard);
@@ -142,6 +143,7 @@ static void view(void)
     case PLAY:
         os->touch(0, 0, SCR_W, SCR_H, A_PLAY, G.state == OVER ? TOUCH_TAP : TOUCH_DRAG); // between runs a swipe up from the bottom leaves the game, as everywhere else
         if (G.state != OVER) {
+            os->touch(0, 0, 0, 0, A_PLAY, TOUCH_ALL);
             os->print(s, sizeof s, "%d m", game_metres()); text(1, s, 24, 28, FONT_26_6, WHITE, ALIGN_LEFT);
             os->print(s, sizeof s, "%d fish", G.fish); text(3, s, SCR_W - 24, 28, FONT_26_6, WHITE, ALIGN_RIGHT);
             break;

@@ -34,8 +34,8 @@ static APP_SLOW uint16_t ground[SCR_H];
 static const mood_t *M;
 static uint16_t *luts;
 static int nluts;
-static struct { mat_t wall[7][2], roof[3], deck[3], stone[3], lip[3], brick[2], wood[2]; } mat; // wall: colour of the house, front or side
-#define LUTS (7 * 2 + 6 + 6 + 4)
+static struct { mat_t wall[7][2], roof[3], deck[3], stone[3], lip[3], brick[2], wood[2], old; } mat; // wall: colour of the house, front or side
+#define LUTS (7 * 2 + 6 + 6 + 5)
 
 static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 bool scene_init(const uint8_t *bin, void *(*alloc)(size_t))
@@ -84,6 +84,7 @@ void scene_mood(int m)
     for (int i = 0; i < 3; i++) { mat.roof[i] = made(T_SLATE + i, &M->roof[i], 1.15f, TOP); mat.deck[i] = made(T_SLATE + i, &M->roof[i], 1.25f, TOP); }
     for (int l = 0; l < 3; l++) { mat.stone[l] = made(T_STONE, &M->edge, l == TOP ? 1 : .75f, l); mat.lip[l] = made(T_STONE, &M->lip, 1, l); }
     for (int l = 0; l < 2; l++) mat.brick[l] = made(T_BRICK, &M->brick, 1.15f, l);
+    mat.old = made(T_WOOD, &M->wood, .62f, TOP);
     mat.wood[0] = made(T_WOOD, &M->wood, 1.2f, TOP); mat.wood[1] = made(T_WOOD, &M->wood, 1.05f, SIDE);
     for (int y = 0; y < SCR_H; y++) { const float f = clampf((y - 200) / 248.f, 0, 1); ground[y] = rgb16(mixf(M->haze.c[0], M->low.c[0], f), mixf(M->haze.c[1], M->low.c[1], f), mixf(M->haze.c[2], M->low.c[2], f)); }
 }
@@ -224,6 +225,11 @@ static void pigeon(ctx_t *g, float x, float y, float z, float flap, bool flying)
     box(g, BOX(x - .08f, x + .08f, y + .32f, y + .5f, z + .14f, z + .32f), 0, &M->bird, .9f, B_FRONT | B_TOP, 0);
     if (flying) for (int s = -1; s < 2; s += 2) flat(g, (v3[]){ Q(0, .2f, .13f), Q(0, .2f, -.13f), Q(s * .26f, .2f + flap * .17f, -.14f), Q(s * .33f, .2f + flap * .2f, .03f) }, 4, &M->bird, s < 0 ? 1.1f : .95f, ONE, 0);
 }
+static void board(ctx_t *g, const mat_t *m, float x, float z0, float z1, float y0, float y1) // a plank
+{
+    const float a = MAX(z0, cam.c.z + .4f), y = mixf(y0, y1, (a - z0) / (z1 - z0)) + .06f, q = m->t->per;
+    if (a < z1) shape_tex(g, (v3[]){ V(x - .5f, y, a), V(x + .5f, y, a), V(x + .5f, y1 + .06f, z1), V(x - .5f, y1 + .06f, z1) }, (float[]){ 0, 0, 63.9f, 0, 63.9f, (z1 - a) * q, 0, (z1 - a) * q }, 4, m, 6);
+}
 static void deck(ctx_t *g, const roof_t *b) // one roof to run on, and what stands on it
 {
     const float cz = cam.c.z, ez = b->z + b->l, y = b->y, far = cz + 58;
@@ -239,8 +245,17 @@ static void deck(ctx_t *g, const roof_t *b) // one roof to run on, and what stan
     for (int i = 0; i < b->nfish; i++) if (!b->fish[i].gone && b->fish[i].z > cz + 2.5f && b->fish[i].z < cz + 40 && CLEAR(b->fish[i].z)) fish(g, &b->fish[i]);
     for (int i = 0; i < b->nbirds; i++) if (!b->bird[i].gone && b->bird[i].z > cz + 1 && b->bird[i].z < cz + 40 && CLEAR(b->bird[i].z)) pigeon(g, b->bird[i].x, b->bird[i].y, b->bird[i].z, 0, false);
     if (b->plank && b->pz1 > cz + .5f) {
-        const float x = lane_x(b->plank_lane), a = b->pya + .06f, c = b->pyb + .06f, q = mat.wood[0].t->per;
-        shape_tex(g, (v3[]){ V(x - .5f, a, b->pz0), V(x + .5f, a, b->pz0), V(x + .5f, c, b->pz1), V(x - .5f, c, b->pz1) }, (float[]){ 0, 0, 63.9f, 0, 63.9f, (b->pz1 - b->pz0) * q, 0, (b->pz1 - b->pz0) * q }, 4, &mat.wood[0], 6);
+        board(g, &mat.wood[0], lane_x(b->plank_lane), b->pz0, b->pz1, b->pya, b->pyb);
+        const float x = lane_x(b->crack_lane), t = MAX(0, b->broke), drop = .3f + t * 5, fall = t * t * 9, m = mixf(b->pz0, b->pz1, .42f), my = mixf(b->pya, b->pyb, .42f) - drop - fall; // it hangs through where it is broken, and gives way there
+        board(g, &mat.old, x, b->pz0, m - .35f, b->pya - fall, my); board(g, &mat.old, x, m + .35f, b->pz1, my, b->pyb - fall);
+        #define AT(dx, a) V(x + (dx), mixf(b->pya - fall, my, (a) / (m - .35f - b->pz0)) + .08f, b->pz0 + (a))
+        static const float ZIG[6][2] = { { -.12f, .5f }, { .16f, 1.3f }, { -.2f, 2 }, { .14f, 2.9f }, { -.1f, 3.7f }, { .06f, 4.6f } };
+        if (b->pz0 > cz) for (int i = 0; i < 5; i++) {
+            const float *p = ZIG[i], *q = ZIG[i + 1], w = .1f - i * .008f;
+            flat(g, (v3[]){ AT(p[0] - w, p[1]), AT(p[0] + w, p[1]), AT(q[0] + w, q[1]), AT(q[0] - w, q[1]) }, 4, &M->wood, .06f, ONE, 9);
+            const float s = i & 1 ? 1 : -1;
+            flat(g, (v3[]){ AT(p[0], p[1] - .12f), AT(s * .5f, p[1] - .3f), AT(p[0], p[1] + .16f) }, 3, &M->wood, .06f, ONE, 9);
+        }
     }
     if (ez < cz + .5f) return;
     if (b->ramp >= 0 && ez < far) { // boards that rise to the edge, with arrows on them

@@ -20,7 +20,7 @@ static float speed(float z) { return 8.6f + 13 * hard(z); }
 static void fish(roof_t *b, float x, float y, float z) { if (b->nfish < FISH) b->fish[b->nfish++] = (thing_t){ x, y, z, false }; }
 static void fill(roof_t *b, bool first)
 {
-    float z = b->z + (first ? 24 : 6 + speed(b->z) * .55f), end = b->z + b->l - 4 - speed(b->z) * (b->ramp < 0 ? .25f : .75f);
+    float z = b->z + (first ? 24 : 6 + speed(b->z) * .55f), end = b->z + b->l - 4 - speed(b->z) * (b->after == SHORT ? .25f : .75f);
     b->nrows = b->nfish = b->nbirds = 0;
     b->plank = false;
     while (z < end && b->nrows < ROWS) {
@@ -48,18 +48,22 @@ static void more(void)
         roof_t *l = &G.roof[G.nroofs - 1], *b = l + 1;
         if (l->z + l->l > G.z + 72) break;
         const float e = l->z + l->l, h = hard(e), v = speed(e), near = v * mixf(.24f + R() * .1f, .36f + R() * .12f, h);
-        const bool leap = l->ramp >= 0; // too far for two jumps, which last 1.45 s at the most: only the ramp gets across
-        const float gap = leap ? v * 1.5f : near;
-        b->y = clampf(l->y + (R() - .5f) * (leap ? .6f : 1.3f), -1, 1); b->z = l->z + l->l + gap; b->l = (24 + R() * 26) * MIN(1.8f, v / 8.6f); b->s = (uint32_t)(R() * 1e6f);
+        const int kind = l->after;
+        const float gap = kind == SHORT ? near : v * (kind == RAMP ? 1.5f : 1.65f); // the long ones are too far for two jumps, which last 1.45 s at the most
+        b->y = clampf(l->y + (R() - .5f) * (kind == SHORT ? 1.3f : .6f), -1, 1); b->z = e + gap; b->l = (24 + R() * 26) * MIN(1.8f, v / 8.6f); b->s = (uint32_t)(R() * 1e6f);
         b->from = e;
-        b->ramp = R() < mixf(.2f, .35f, h) || G.built == 1 ? (int)(R() * 3) : -1; // the second new roof always has one
+        const float q = R(), ramps = mixf(.24f, .32f, h);
+        b->after = G.built < 2 ? PLANKS + G.built : q < ramps ? RAMP : q < ramps + mixf(.28f, .36f, h) ? PLANKS : SHORT; // a run begins with one of each
         G.built++;
+        b->ramp = b->after == RAMP ? (int)(R() * 3) : -1;
         fill(b, false);
-        const bool plank = !leap && R() < mixf(.55f, .2f, h);
         const int L = (int)(R() * 3);
-        if (leap) for (int i = 0; i < 8; i++) { const float t = .1f + i * .2f; fish(b, lane_x(l->ramp), l->y + RAMP_H + .5f + SOAR * t - SOAR_G / 2 * t * t, e + v * t); }
-        else if (plank) { b->plank = true; b->plank_lane = L; b->pz0 = b->z - gap - .3f; b->pz1 = b->z + .3f; b->pya = l->y; b->pyb = b->y; }
-        else for (int i = 0; i < 4; i++) fish(b, lane_x(L), mixf(l->y, b->y, i / 3.f) + 1.25f + (i == 1 || i == 2 ? .43f : 0), b->z - gap + gap * i / 3);
+        b->crack_lane = -1; b->broke = -1;
+        if (kind == RAMP) for (int i = 0; i < 8; i++) { const float t = .1f + i * .2f; fish(b, lane_x(l->ramp), l->y + RAMP_H + .5f + SOAR * t - SOAR_G / 2 * t * t, e + v * t); }
+        else if (kind == PLANKS) {
+            b->plank = true; b->plank_lane = L; b->crack_lane = (L + (R() < .5f ? 1 : 2)) % 3; b->pz0 = e - .3f; b->pz1 = b->z + .3f; b->pya = l->y; b->pyb = b->y;
+            for (int i = 0; i < 4; i++) fish(b, lane_x(L), mixf(l->y, b->y, .35f + i * .15f) + .5f, e + gap * (.35f + i * .15f));
+        } else for (int i = 0; i < 4; i++) fish(b, lane_x(L), mixf(l->y, b->y, i / 3.f) + 1.25f + (i == 1 || i == 2 ? .43f : 0), b->z - gap + gap * i / 3);
         G.nroofs++;
     }
     for (int k = 0; k < 2; k++) {
@@ -85,7 +89,7 @@ void game_reset(uint32_t seed)
     memset(&G, 0, sizeof G);
     G.immortal = im;
     G.seed = seed; G.r = seed; G.dice = 77; G.lane = 1; G.ground = true; G.speed = 8.6f; G.state = RUN; G.fresh = true;
-    G.roof[0].ramp = -1; G.roof[0].from = -8; G.roof[0].z = -8; G.roof[0].l = 42; G.roof[0].s = 3;
+    G.roof[0].ramp = G.roof[0].crack_lane = -1; G.roof[0].from = -8; G.roof[0].z = -8; G.roof[0].l = 42; G.roof[0].s = 3;
     fill(&G.roof[0], true);
     G.nroofs = 1;
     more();
@@ -97,7 +101,7 @@ bool game_floor(float z, float x, float *y)
 {
     const roof_t *b = game_roof(z);
     if (b) { *y = b->y + (on_ramp(b, z, x) ? RAMP_H * (z - b->z - b->l + RAMP_L) / RAMP_L : 0); return true; }
-    for (int i = 0; i < G.nroofs; i++) { b = &G.roof[i]; if (b->plank && z >= b->pz0 && z <= b->pz1 && fabs1(x - lane_x(b->plank_lane)) < .62f) { *y = mixf(b->pya, b->pyb, clampf((z - b->pz0) / (b->pz1 - b->pz0), 0, 1)); return true; } }
+    for (int i = 0; i < G.nroofs; i++) { b = &G.roof[i]; if (b->plank && z >= b->pz0 && z <= b->pz1 && (fabs1(x - lane_x(b->plank_lane)) < .62f || (b->broke < .12f && fabs1(x - lane_x(b->crack_lane)) < .62f))) { *y = mixf(b->pya, b->pyb, clampf((z - b->pz0) / (b->pz1 - b->pz0), 0, 1)); return true; } }
     return false;
 }
 void game_jump(void) { if (G.state == RUN) G.buffer = .13f; }
@@ -110,7 +114,7 @@ static void puff(float x, float y, float z, int n, int k)
 }
 static void end(bool bonk)
 {
-    if (G.immortal) { if (!bonk) { G.y = 1; G.vy = 0; G.soar = false; G.z += 1; } return; }
+    if (G.immortal) { if (!bonk) { G.y = 1; G.vy = 0; G.soar = G.shaky = false; G.z += 1; } return; }
     G.state = FALL; G.bonk = bonk; G.dead = 0; G.slide = 0;
     if (bonk) { G.vy = 5; G.ground = false; G.heard.bonk = true; }
 }
@@ -131,9 +135,15 @@ void game_step(float dt)
     }
     const float oz = G.z;
     G.speed = speed(G.z); G.z += G.speed * dt; G.far = G.z; G.phase += dt * G.speed / 4; G.phase -= (int)G.phase;
-    G.slide = MAX(0, G.slide - dt); G.buffer = MAX(0, G.buffer - dt); G.coyote = G.ground ? .08f : MAX(0, G.coyote - dt);
+    G.slide = MAX(0, G.slide - dt); G.buffer = MAX(0, G.buffer - dt); G.coyote = G.ground && !G.shaky ? .08f : MAX(0, G.coyote - dt);
     const float ox = G.x;
     G.x += (lane_x(G.lane) - G.x) * MIN(1, dt * 13 / (1 + dt * 6.5f)); G.vx = (G.x - ox) / MAX(dt, .001f);
+    for (int i = 0; i < G.nroofs; i++) { // the cracked plank holds for a moment, but gives no hold to jump from
+        roof_t *b = &G.roof[i];
+        if (b->crack_lane < 0) continue;
+        if (b->broke >= 0) b->broke += dt;
+        else if (G.ground && G.z > b->from && G.z < b->z && fabs1(G.x - lane_x(b->crack_lane)) < .62f) { b->broke = 0; G.shaky = true; G.jumps = 2; G.coyote = 0; G.heard.crack = true; puff(G.x, G.y, G.z + 1, 8, DUST); }
+    }
     if (G.buffer > 0 && (G.coyote > 0 || G.jumps < 2)) {
         const bool a = G.coyote > 0;
         G.vy = a ? 9 : 7.6f; G.jumps = a ? 1 : 2; G.ground = false; G.coyote = G.buffer = G.slide = 0; G.dive = false; G.heard.jump = true;
@@ -158,7 +168,7 @@ void game_step(float dt)
         G.vy -= (G.soar ? SOAR_G : 26) * dt; G.y += G.vy * dt;
         if (on && G.y <= f) {
             if (was < f - step && !G.immortal) { end(true); return; }
-            if (G.vy <= 0) { G.y = f; G.vy = 0; G.ground = true; G.soar = false; G.jumps = 0; G.heard.land = true; puff(G.x, G.y, G.z, 5, DUST); if (G.dive) { G.slide = .5f; G.dive = false; } }
+            if (G.vy <= 0) { G.y = f; G.vy = 0; G.ground = true; G.soar = G.shaky = false; G.jumps = 0; G.heard.land = true; puff(G.x, G.y, G.z, 5, DUST); if (G.dive) { G.slide = .5f; G.dive = false; } }
         }
     }
     if (G.y < -3.2f) { end(false); return; }
@@ -191,14 +201,14 @@ void game_auto(void)
     }
     if (o && !o->wash) for (int l = 0; l < 3; l++) cost[l] = o->k[l] == TALL ? 100 : o->k[l] ? 4 : 0;
     const float edge = b ? b->z + b->l - G.z : 99;
-    if ((!o || o->z > G.z + edge) && next && edge < v * .9f && next->plank) cost[next->plank_lane] -= 3;
-    const bool ramp = b && b->ramp >= 0;
-    if (ramp && !(o && o->z < b->z + b->l)) for (int l = 0; l < 3; l++) cost[l] = l == b->ramp ? 0 : 50;
+    if (!b && G.ground) return; // on a plank
+    const int way = !b || !next ? -1 : b->after == RAMP ? b->ramp : b->after == PLANKS ? next->plank_lane : -1; // the only lane that gets across
+    if (way >= 0 && !(o && o->z < b->z + b->l)) for (int l = 0; l < 3; l++) cost[l] = l == way ? 0 : 50;
     int L = G.lane;
     for (int l = 0; l < 3; l++) if (cost[l] + (l > G.lane ? l - G.lane : G.lane - l) * .3f < cost[L] + (L > G.lane ? L - G.lane : G.lane - L) * .3f) L = l;
     if (L != G.lane && G.ground && fabs1(G.x - lane_x(G.lane)) < .2f && (!o || o->z - G.z > v * .16f)) game_move(L > G.lane ? 1 : -1);
     if (!G.ground) return;
     if (o && o->wash && o->z - G.z < v * .22f && G.slide <= 0) { game_down(); return; }
     if (o && !o->wash && o->k[G.lane] == POT && o->z - G.z < v * .28f + .3f) { game_jump(); return; }
-    if (b && edge < v * .06f + .1f && !(ramp && G.lane == b->ramp) && !(next && next->plank && next->plank_lane == G.lane)) game_jump();
+    if (b && edge < v * .06f + .1f && G.lane != way) game_jump();
 }

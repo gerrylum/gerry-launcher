@@ -22,7 +22,8 @@ typedef struct { int year, month, day, hour, min; } app_time_t; // month and day
 // "\1" in a text is a degree sign and "\2" an apostrophe.
 enum { FONT_20_5, FONT_20_6, FONT_21_5, FONT_21_6, FONT_22_5, FONT_22_6, FONT_22_7, FONT_23_5, FONT_23_6, FONT_24_6, FONT_25_6, FONT_26_6, FONT_28_7, FONT_30_7, FONT_50_6, FONT_68_6, FONT_104_6 };
 enum { ALIGN_LEFT, ALIGN_MIDDLE, ALIGN_RIGHT };
-enum { TOUCH_TAP, TOUCH_DRAG };   // TOUCH_DRAG: moving the finger goes to drag() and not to the launcher, a tap still goes to tap()
+enum { TOUCH_TAP, TOUCH_DRAG, TOUCH_ALL }; // TOUCH_DRAG: moving the finger goes to drag() and not to the launcher, a tap still goes to tap(). Only a swipe to the right from the left edge leaves the app:
+                                  // touch(0, 0, 0, 0, 0, TOUCH_ALL) gives drag() that one too, for this frame, and then only the button leaves. Launchers before 1.1.10 ignore it
 #define APP_IDS 140               // drawn things are numbered 0 to 139 by the app
 
 typedef struct { uint8_t c, w, y0, h; uint32_t adv, bits[2]; } glyph_t;  // adv in 1/256 px; one 8-bit picture at a whole and one at a half pixel, as offsets

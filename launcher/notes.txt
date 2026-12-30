@@ -1,3 +1,3 @@
-Music, Activity, Lights, Calendar and
-Level are gone, sample cards too
-Your other apps keep their order
+Rooftop Rascal: a swipe to the right
+no longer leaves the game during a run
+The button still does

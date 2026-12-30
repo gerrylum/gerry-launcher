@@ -67,6 +67,23 @@ F 3
 U
 F 30
 P used
+# during a run, a swipe from the left edge does not
+D 184 250
+F 3
+U
+F 60
+D 4 250
+M 220 256 80
+U
+F 20
+P edge
+B
+F 60
+P edge2
+D 76 56
+F 4
+U
+F 100
 # between runs, a swipe up leaves the game
 D 184 250
 F 3
