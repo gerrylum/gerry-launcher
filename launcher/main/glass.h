@@ -16,7 +16,7 @@ typedef struct __attribute__((packed)) {
     uint8_t type, alpha;    // alpha is the tint strength for glass
     uint8_t r, g, bl, pad;
     uint16_t asset;
-    int16_t p[5];           // x y w h r, in half pixels. Arc: centre, radius, half thickness, length (32767 = full circle). Canvas: x y w h in whole pixels, r. Scaled: x y in 1/8 px, source pixels per pixel in 1/4096
+    int16_t p[5];           // x y w h r, in half pixels. Arc: centre, radius, half thickness, length (32767 = full circle). Mask: x y, and for a text that rolls its sides in whole pixels and how wide they fade. Canvas: x y w h in whole pixels, r. Scaled: x y in 1/8 px, source pixels per pixel in 1/4096
     uint16_t serial;        // tells reused text slots apart
 } op_t;
 

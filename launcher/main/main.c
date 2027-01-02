@@ -561,7 +561,7 @@ void app_main(void)
         if (more()) ui_prefetch(more);
         if (!ui_busy()) settings_save(start);
         int left = FRAME_US - (int)(esp_timer_get_time() - start);
-        if (!drew && !ui_busy() && want == level) { event_t peek; xQueuePeek(events, &peek, pdMS_TO_TICKS(33)); } // resting: a touch ends the wait
+        if (!drew && !ui_busy() && !ui_rolling() && want == level) { event_t peek; xQueuePeek(events, &peek, pdMS_TO_TICKS(33)); } // resting: a touch ends the wait
         else if (left > 0) vTaskDelay(pdMS_TO_TICKS((left + 500) / 1000));
         else vTaskDelay(0);
     }

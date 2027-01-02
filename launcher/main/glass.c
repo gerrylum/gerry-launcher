@@ -481,6 +481,23 @@ HOT static void draw_mask(const asset_t *m, const op_t *op, const strip_t *d, re
     }
 }
 
+static void draw_mask_faded(const asset_t *m, const op_t *op, const strip_t *d, rect_t c) // thins out towards the sides, which are p[2] and p[3]. p[4]: over how many pixels, left and right
+{
+    int X = op->p[0] >> 1, Y = op->p[1] >> 1, al = op->alpha + 1, l = op->p[4] & 255, r = op->p[4] >> 8;
+    uint32_t sp = spread(rgb565(op->r, op->g, op->bl));
+    for (int x = c.x0; x < c.x1; x++) {
+        int a = al, i = x - op->p[2], j = op->p[3] - 1 - x;
+        if (i < l) a = a * (2 * i + 1) / (2 * l);
+        if (j < r) a = a * (2 * j + 1) / (2 * r);
+        const uint8_t *from = m->a + (c.y0 - Y) * m->w + x - X;
+        uint16_t *o = d->px + (c.y0 - d->r.y0) * d->stride + x - d->r.x0;
+        for (int y = c.y0; y < c.y1; y++, from += m->w, o += d->stride) {
+            uint32_t v = (*from * a + 1024) >> 11;
+            if (v) *o = blend(*o, sp, v > 32 ? 32 : v);
+        }
+    }
+}
+
 HOT static void draw_blit(const asset_t *m, const op_t *op, const strip_t *d, rect_t c)
 {
     int X = (op->p[0] + 1) >> 1, Y = (op->p[1] + 1) >> 1, al = op->alpha + 1;
@@ -654,7 +671,7 @@ void draw_op(const scene_t *s, const frame_t *f, const op_t *op, const strip_t *
     switch (op->type) {
     case OP_GLASS: draw_glass(s, f, op, d, t, c); break;
     case OP_RR: draw_rr(op, d, c); break;
-    case OP_MASK: draw_mask(&s->assets[op->asset], op, d, c); break;
+    case OP_MASK: (op->p[4] ? draw_mask_faded : draw_mask)(&s->assets[op->asset], op, d, c); break;
     case OP_BLIT: draw_blit(&s->assets[op->asset], op, d, c); break;
     case OP_SPRITE: draw_sprite(&s->assets[op->asset], op, d, c); break;
     case OP_GLYPH: draw_glyph(s, f, &s->assets[op->asset], op, d, c); break;
