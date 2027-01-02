@@ -11,7 +11,7 @@ static struct { uint8_t *tex; int world, rows; uint32_t used; } full[2]; // and 
 static int rows[WORLDS], across;              // and how far the row that is being made has come
 static bool making_small;
 static uint32_t turn;
-static uint8_t P[512];
+static APP_SLOW uint8_t P[512];
 typedef struct { float x, y, z, r; } hole_t;
 static struct { int world; v3_t off; float f, sea, cloud, cap, warp, bands, spot, spoty; hole_t hole[18]; int holes; } W = { -1 };
 static uint32_t dice;

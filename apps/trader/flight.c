@@ -17,11 +17,11 @@ typedef struct { float x, y, z, size, turn, spin, vx, vy; uint8_t what, kind; bo
 typedef struct { float x, y, z; bool used; } can_t;
 typedef struct { float x, y, z, vx, vy, vz, life; bool mine; } bolt_t;
 typedef struct { float x, y, z, vx, vy, life, all, r; uint32_t rgb; } spark_t;
-static obj_t obj[40];
+static APP_SLOW obj_t obj[40];
 static can_t can[8];
-static bolt_t bolt[18];
-static spark_t spark[28];
-static v3_t star[54];
+static APP_SLOW bolt_t bolt[18];
+static APP_SLOW spark_t spark[28];
+static APP_SLOW v3_t star[54];
 static float x, y, vx, vy, px, py, restx, resty, camx, camy, next_rock, next_can, next_thing, next_shot, foe_shot, shake, flash, foex, foey, foez, safe, boost, rush;
 static float wayx, wayy, goalx, goaly, goal_in, windx, windy;   // a way through that is always left open, and the wind of a storm
 static struct { int what, world; float side, y, size; } sight;  // something large to fly past

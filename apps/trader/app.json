@@ -1,1 +1,1 @@
-{ "id": "trader", "name": "Star Freight", "version": 5, "tint": [20, 18, 40, 168], "plain": true, "sources": ["app.c", "game.c", "flight.c", "art.c", "worlds.c", "sounds.c"] }
+{ "id": "trader", "name": "Star Freight", "version": 6, "tint": [20, 18, 40, 168], "plain": true, "sources": ["app.c", "game.c", "flight.c", "art.c", "worlds.c", "sounds.c"] }
