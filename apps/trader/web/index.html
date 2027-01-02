@@ -26,12 +26,13 @@ small{display:block;font-size:15px;opacity:.85}
 <div><dt>Goal</dt><dd>Pay off 20,000 before day 60 is over. Then see how rich you can get.</dd></div></dl>
 <button id="real" type="button" aria-pressed="false">Show at real size</button><button id="mute" type="button" aria-pressed="false">Sound off</button>
 <small>Your game is kept in this browser.</small></div></main>
+<script src="data.js"></script>
 <script>{
 const $ = i => document.getElementById(i), play = $('play'), pen = play.getContext('2d'), KEY = 'star-freight-1';
-const load = async f => { const r = await fetch(f); if (!r.ok) throw Error(f); const b = new Uint8Array(await r.arrayBuffer()); return b[0] === 31 && b[1] === 139 ? new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : b; }; // some servers unpack it themselves
+const load = async s => new Uint8Array(await new Response(new Blob([Uint8Array.from(atob(s), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 const keep = { get: () => { try { return Uint8Array.from(JSON.parse(localStorage.getItem(KEY)) || []); } catch { return new Uint8Array(); } }, set: b => { try { localStorage.setItem(KEY, JSON.stringify([...b])); } catch {} } };
 (async () => {
-  const [code, letters, keys] = await Promise.all(['trader.gz', 'letters.gz', 'keys.gz'].map(load));
+  const [code, letters, keys] = await Promise.all([trader64, letters64, keys64].map(load));
   const wasi = new Proxy({}, { get: () => () => 0 }), { instance: { exports: e } } = await WebAssembly.instantiate(code, { wasi_snapshot_preview1: wasi });
   e._initialize?.();
   const give = b => { const p = e.room(b.length || 1); new Uint8Array(e.memory.buffer).set(b, p); return p; }, was = keep.get(), now = new Date();

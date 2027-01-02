@@ -12,6 +12,6 @@ A space trader for the memory card. Buy where things are cheap, fly there yourse
 - `flight.c`: flying; `art.c`: draws worlds, rocks, ships and lights; `app.c`: the screens
 - `trader.bin`, `pictures.h`: made by `node tools/bake.js`
 - `tools/balance.c`, `tools/flights.c`: simulated traders and pilots, to see how hard it is; `tools/fuzz.c`: random fingers
-- `web/`: the same code in a browser. `web/build.sh` makes `trader.wasm`, `web/fonts.js` packs what the page loads, `web/play.js` plays a script and saves pictures
+- `web/`: the same code in a browser. `web/build.sh` makes `trader.wasm`, `web/fonts.js` packs it with the letters into `data.js` for the page, `web/play.js` plays a script and saves pictures
 
 Build the app with `python ../../sdk/build.py .`. It builds, but has not run on a board or in the emulator yet.
