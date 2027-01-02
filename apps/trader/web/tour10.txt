@@ -1,0 +1,88 @@
+t 184 383
+t 184 385
+w 40
+s 01dock
+t 250 385
+w 20
+t 90 225
+s 02yard
+t 270 225
+s 03yard
+t 184 160
+w 30
+s 04shipyard
+t 26 32
+t 26 32
+t 300 390
+w 40
+s 05map
+t 130 164
+w 60
+s 06dest
+t 90 390
+w 400
+s 07fly
+w 400
+s 08fly
+w 250
+s 09fly
+w 90
+s 10fly
+c 3000 5 8 0 12
+e 2 0
+w 60
+s 11base
+e 16 5
+w 10
+s 12swap
+t 184 385
+s 13swapped
+e 17 0
+w 10
+t 180 110
+s 14jobs
+t 184 385
+s 15job
+t 26 32
+t 325 390
+w 40
+s 16map
+e 18 0
+w 10
+s 17games
+e 19 0
+w 10
+t 184 390 20
+s 18dice
+w 90
+s 19dice
+e 20 0
+t 184 390 50
+s 20reels
+w 120
+s 21reels
+e 21 0
+w 20
+s 22rocket
+t 184 390 150
+s 23rocket
+w 400
+s 24rocket
+c 3000 5 2 0 0
+e 2 0
+w 60
+t 250 385
+s 25hale
+c 3000 5 7 0 0
+e 2 0
+w 60
+s 26knot
+e 6 0
+w 10
+t 192 216
+w 40
+s 27novum
+g 3 2 90
+e 6 0
+w 200
+s 28gmap

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Star Freight</title>
+<meta name="claude:search" content="Playable space trading game on a small 368 by 448 touch screen, shown in a watch-like black housing. The player buys goods where they are cheap, flies a small freighter between planets and starbases past asteroids and pirates, sells where goods are wanted, upgrades the ship, takes delivery jobs, gambles and pays off a loan in 60 days. Also known as a space trader, like Elite, Taipan or Dope Wars.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&display=swap">
+<style>
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100vh;color-scheme:dark;background:#3a1710 radial-gradient(120vmax 90vmax at 88% -10%,#e9803c 0,#b04a22 26%,#6a2716 52%,#3a1710 78%) fixed;color:#fff3e4;font:500 17px/1.5 "Chakra Petch",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1000px;margin:auto;padding:28px 16px 40px;display:grid;grid-template-columns:minmax(0,408px) minmax(0,1fr);gap:24px 56px;align-items:start;min-height:100vh}
+#body{background:#08090c;border-radius:62px;padding:20px;box-shadow:0 0 0 2px #4a4038,0 26px 60px #1c0905a0}
+canvas{display:block;width:100%;aspect-ratio:368/448;border-radius:44px;background:#000;touch-action:none;cursor:pointer;outline-offset:6px}
+:focus-visible{outline:3px solid #ffd36a;outline-offset:3px}
+h1{font:700 clamp(38px,6vw,52px)/1.05 "Chakra Petch",sans-serif;margin:0 0 14px}
+p{margin:0 0 20px;max-width:44ch}
+dl{margin:0 0 24px;display:grid;gap:12px}dt{font-weight:700;color:#ffd36a}dd{margin:0}
+button{font:600 17px/1 "Chakra Petch",sans-serif;min-height:48px;padding:0 20px;border-radius:16px;border:0;background:#fff3e4;color:#3a1710;cursor:pointer;margin:0 8px 8px 0}
+small{display:block;font-size:15px;opacity:.85}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr);justify-items:center;padding-top:16px}#body{width:100%;max-width:408px}}
+</style></head><body>
+<main><div id="body"><canvas id="play" width="368" height="448" tabindex="0" role="img" aria-label="The game's touch screen. Tap buttons with the mouse or a finger. Arrow keys steer the ship."></canvas></div>
+<div><h1>Star Freight</h1>
+<p id="note" role="status">Loading the game.</p>
+<dl><div><dt>Trade</dt><dd>Green arrow down: cheap here. Red arrow up: dear here. Slide to choose how much.</dd></div>
+<div><dt>Fly</dt><dd>Drag anywhere on the screen, or use the arrow keys. On the board you can also tilt it. Dodge rocks, catch green canisters. Every trip is made up fresh, and you may meet someone on the way.</dd></div>
+<div><dt>Ship</dt><dd>Tap Ship for a bigger hold, engine, shield or guns. Tap Other ships there to trade yours in. Many places sell only some of this, or nothing at all. A part that is missing tells you where to go.</dd></div>
+<div><dt>Starbases</dt><dd>Fly through the green rings to dock. There is no market: swap goods for goods, take delivery jobs, or play for money. Some worlds have games too.</dd></div>
+<div><dt>Pirates</dt><dd>Your guns fire by themselves. Line the ship up with the pirate to hit it.</dd></div>
+<div><dt>Stars</dt><dd>Tap Travel, then Stars, to jump to another sun with worlds of its own. The further out, the better the prices and the worse the pirates.</dd></div>
+<div><dt>Goal</dt><dd>Pay off 20,000 before day 60 is over. Then see how rich you can get.</dd></div></dl>
+<button id="real" type="button" aria-pressed="false">Show at real size</button><button id="mute" type="button" aria-pressed="false">Sound off</button>
+<small>Your game is kept in this browser.</small></div></main>
+<script src="data.js"></script>
+<script>{
+const $ = i => document.getElementById(i), play = $('play'), pen = play.getContext('2d'), KEY = 'star-freight-1';
+const load = async s => new Uint8Array(await new Response(new Blob([Uint8Array.from(atob(s), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+const keep = { get: () => { try { return Uint8Array.from(JSON.parse(localStorage.getItem(KEY)) || []); } catch { return new Uint8Array(); } }, set: b => { try { localStorage.setItem(KEY, JSON.stringify([...b])); } catch {} } };
+(async () => {
+  const [code, letters, keys] = await Promise.all([trader64, letters64, keys64].map(load));
+  const wasi = new Proxy({}, { get: () => () => 0 }), { instance: { exports: e } } = await WebAssembly.instantiate(code, { wasi_snapshot_preview1: wasi });
+  e._initialize?.();
+  const give = b => { const p = e.room(b.length || 1); new Uint8Array(e.memory.buffer).set(b, p); return p; }, was = keep.get(), now = new Date();
+  if (!e.setup(give(letters), give(keys), give(was), was.length, now.getHours() * 60 + now.getMinutes())) throw Error('setup');
+  $('note').textContent = 'A space trader for the small touch screen. Everything you see is drawn by the code that would run on the board.';
+  let last = performance.now(), saved = was.join(), since = 0, held = {}, finger = null, steer = [0, 0];
+  const at = v => { const r = play.getBoundingClientRect(); return [(v.clientX - r.left) * 368 / r.width, (v.clientY - r.top) * 448 / r.height, performance.now()]; };
+  play.onpointerdown = v => { if (finger !== null) return; finger = v.pointerId; play.setPointerCapture(finger); wake(); e.down(...at(v)); };
+  play.onpointermove = v => { if (v.pointerId === finger) e.move(...at(v)); };
+  play.onpointerup = play.onpointercancel = v => { if (v.pointerId === finger) { finger = null; e.up(); } };
+  const ARROW = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  addEventListener('keydown', v => { if (ARROW[v.code]) { v.preventDefault(); held[v.code] = true; } }); addEventListener('keyup', v => { delete held[v.code]; }); addEventListener('blur', () => { held = {}; });
+  // sound comes from the board's own mixer
+  let sound = null, quiet = false, next = 0; const wake = () => { if (!sound) { try { sound = new AudioContext(); } catch {} } sound?.resume(); };
+  const hum = () => { if (!sound || sound.state !== 'running') return; if (next < sound.currentTime) next = sound.currentTime + .02; while (next < sound.currentTime + .07) { const n = 480, p = new Int16Array(e.memory.buffer, e.sound(n, .7), n), b = sound.createBuffer(1, n, 24000), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = quiet ? 0 : p[i] / 32768; const s = sound.createBufferSource(); s.buffer = b; s.connect(sound.destination); s.start(next); next += n / 24000; } };
+  $('mute').onclick = () => { quiet = !quiet; $('mute').setAttribute('aria-pressed', quiet); $('mute').textContent = quiet ? 'Sound on' : 'Sound off'; };
+  $('real').onclick = () => { const on = $('real').getAttribute('aria-pressed') !== 'true'; $('real').setAttribute('aria-pressed', on); $('real').textContent = on ? 'Show large' : 'Show at real size'; $('body').style.cssText = on ? 'width:154px;padding:8px;border-radius:26px;justify-self:center' : ''; play.style.borderRadius = on ? '18px' : ''; };
+  // the screen is 1.8 inches from corner to corner: about 1.14 inches wide
+  const size = new ImageData(368, 448);
+  const frame = t => {
+    requestAnimationFrame(frame);
+    const dt = Math.min(.05, (t - last) / 1000); if (dt < .012) return; last = t;
+    let x = 0, y = 0; for (const k in held) { x += ARROW[k]?.[0] || 0; y += ARROW[k]?.[1] || 0; }
+    steer = [steer[0] + (Math.max(-1, Math.min(1, x)) * .6 - steer[0]) * Math.min(1, dt * 7), steer[1] + (Math.max(-1, Math.min(1, y)) * .6 - steer[1]) * Math.min(1, dt * 7)]; e.tilt(...steer);
+    if (e.frame(dt, performance.now())) { size.data.set(new Uint8Array(e.memory.buffer, e.picture(), 368 * 448 * 4)); pen.putImageData(size, 0, 0); }
+    hum();
+    if ((since += dt) > 1) { since = 0; const b = new Uint8Array(e.memory.buffer, e.memory_of_app(), e.memory_size()), s = b.join(); if (b.length && s !== saved) { saved = s; keep.set(b); } }
+  };
+  requestAnimationFrame(frame);
+  window.claude?.hot?.snapshot?.(() => ({}));
+})().catch(v => { console.error(v); $('note').textContent = 'The game could not load. Try the latest version of your browser.'; });
+}</script></body></html>

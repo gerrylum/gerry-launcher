@@ -1,0 +1,37 @@
+w 60
+s 01title
+t 184 380
+s 02intro
+t 184 385
+w 60
+s 03dock
+t 60 390
+s 04market
+t 270 120
+s 05deal
+t 270 316
+s 06deal2
+t 184 386
+s 07bought
+t 30 30
+t 180 390
+s 08yard
+t 90 220
+s 09yard2
+t 30 30
+t 300 390
+w 30
+s 10map
+t 192 226
+w 30
+s 11dest
+t 90 388
+w 150
+s 12fly
+d 180 300 60 -60 20
+w 200
+s 13fly
+w 200
+s 14fly
+w 330
+s 15arrive
