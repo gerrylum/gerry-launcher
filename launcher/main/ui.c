@@ -214,6 +214,7 @@ static bool step(float dt)
     return moving;
 }
 
+static const float CX[3] = { 76, 184, 292 }; // the columns of apps
 /* ---------- display list ---------- */
 enum { DG0 = 1, DATE = DG0 + 5, CARD, C0, SHEET = C0 + 4, IC0, IL0 = IC0 + MAX_APPS, CTL = IL0 + MAX_APPS, BR, VO = BR + 3, SB = VO + 3,
        TB0 = SB + 3, TI0 = TB0 + 3, TL0 = TI0 + 3, BAT = TL0 + 3, APPV, APPI, APPN, APPT, APPR, BAR, NOTE, NOTEB, SOON, SOON_T = SOON + 2, ALARM = SOON_T + 8, SKY = ALARM + 14, BACK = SKY + 6, V0 = BACK + 2, V0_END = V0 + APP_IDS };
@@ -281,6 +282,37 @@ static void text(int id, const char *s, float x, float y, int fi, uint32_t c, fl
     o->asset = t; o->serial = text_serial;
     o->p[0] = X * 2; o->p[1] = Y * 2;
 }
+/* names that are too long for their place roll through it: to the end, and back */
+static struct { double sheet, page; bool moves; } roll; // for how long the names in the sheet and on a page have been there, in s. moves: one of them is on its way
+static float roll_at(double t, int most) // how far it has come
+{
+    enum { REST = 2, SPEED = 30 }; // s at either end, px/s
+    const double way = (double)most / SPEED;
+    t = fmod(t, 2 * (REST + way));
+    if (t < REST) return 0;
+    if (t < REST + way) { roll.moves = true; return (t - REST) * SPEED; }
+    if (t < 2 * REST + way) return most;
+    roll.moves = true;
+    return (2 * (REST + way) - t) * SPEED;
+}
+static void name_text(int id, const char *s, float x, float y, float room, double t, int fi, uint32_t c, float al, int align) // align 0: room is to the right of x, 1: around it
+{
+    enum { FADE = 10 };
+    int k = opacity(al) ? text_asset(s, fi) : -1;
+    if (k < 0) return;
+    int most = A[k].w - (int)room;
+    if (most <= 0) { text(id, s, x, y, fi, c, al, align); return; }
+    const float at = roll_at(t, most), cx0 = G.cx0, cx1 = G.cx1;
+    const int l = rnd(x + G.x - room * align * .5f), r = l + (int)room, off = rnd(at);
+    G.cx0 = MAX(cx0, l); G.cx1 = MIN(cx1, r);
+    op_t *o = push(id, OP_MASK, l, rnd(y + G.y - A[k].h * .5f), r, rnd(y + G.y - A[k].h * .5f) + A[k].h);
+    G.cx0 = cx0; G.cx1 = cx1;
+    colour(o, c, opacity(al));
+    o->asset = k; o->serial = text_serial;
+    o->p[0] = (l - off) * 2; o->p[1] = rnd(y + G.y - A[k].h * .5f) * 2;
+    o->p[2] = l; o->p[3] = r; o->p[4] = MIN(off, FADE) | MIN(most - off, FADE) << 8;
+}
+static float text_width(const char *s, int fi) { int k = s && s[0] ? text_asset(s, fi) : -1; return k < 0 ? 0 : A[k].w; }
 static void image(int id, int img, float cx, float cy, float al)
 {
     uint8_t a = opacity(al);
@@ -340,7 +372,6 @@ static bool quiet(int kind) { return kind == H_WHEEL || kind == H_BRIGHT || kind
 static bool is_drag(int kind) { return kind == H_BRIGHT || kind == H_VOLUME || kind == H_SPOT; }
 
 /* ---------- screens ---------- */
-static const float CX[3] = { 76, 184, 292 };
 static const char *const DAY[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 static const char *const MON[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 static int weekday(int y, int m, int d) { static const int8_t t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }; y -= m < 3; return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7; }
@@ -540,9 +571,10 @@ static void home(void)
         float ix = icon_x(i), iy = icon_y(i, p) + (1 - al) * 26;
         if (al <= 0 || iy > SCR_H + 40 || iy < -60) continue;
         if (!(st.app == i && S.app.x > .02f)) app_icon(IC0 + i, i, ix, iy, icon_size(p) * S.press[i].x * (row ? mix(.8f, 1, al) : 1), al);
-        text(IL0 + i, app_name(i), ix, iy + mix(56, 46, p), F20_6, WHITE, ramp(p, .55f, .95f) * al, 1);
+        name_text(IL0 + i, app_name(i), ix, iy + mix(56, 46, p), CX[1] - CX[0] - 4, roll.sheet, F20_6, WHITE, ramp(p, .55f, .95f) * al, 1);
         hit(ix - 54, iy - (p > .5f ? 38 : 46), 108, p > .5f ? 100 : 92, H_APP, i);
     }
+    if (st.app >= 0) roll.moves = false; // they wait
     G.cx0 = G.cy0 = 0; G.cx1 = SCR_W; G.cy1 = SCR_H;
     if (S.ctl.x > 0) controls(clampf(S.ctl.x, 0, 1.15f));
 }
@@ -919,6 +951,7 @@ static void turn_page(void) // going back finds the page where it was left
     S.scroll.x = S.scroll.t = page >= 0 && sc.back ? sc.at[page] : 0;
     S.scroll.v = 0; S.scroll.held = false;
     sc.page = page; sc.back = false; sc.most = 0;
+    roll.page = 0;
 }
 static void scroll_from(float top)
 {
@@ -942,8 +975,9 @@ static void row(int id, float y, const char *label, const char *value, int kind,
 {
     if (!seen(y, 52)) return;
     rr(id, 16, y, 336, 52, 20, WHITE, kind ? .15f : .08f);
-    text(id + 1, label, 34, y + 26, F22_6, WHITE, 1, 0);
-    if (value) text(id + 2, value, kind ? 316 : 334, y + 26, F21_5, WHITE, .72f, 2);
+    const float end = kind ? 316 : 334;
+    name_text(id + 1, label, 34, y + 26, end - 8 - text_width(value, F21_5) - 34, roll.page, F22_6, WHITE, 1, 0);
+    if (value) text(id + 2, value, end, y + 26, F21_5, WHITE, .72f, 2);
     if (!kind) return;
     text(id + 3, ">", 336, y + 25, F21_6, WHITE, .45f, 2);
     hit(10, y - 3, 348, 58, kind, i);
@@ -1060,8 +1094,9 @@ static void view_apps(void)
         int id = V0 + k * 5;
         rr(id, 16, y, 336, 52, 20, WHITE, off ? .06f : .15f);
         app_icon(id + 1, i, 46, y + 26, 40, off ? .45f : 1);
-        text(id + 2, app_name(i), 78, y + 26, F22_6, WHITE, off ? .5f : 1, 0);
-        text(id + 3, off ? "Hidden" : slot[i] < 3 ? "Home" : "", 316, y + 26, F21_5, WHITE, .72f, 2);
+        const char *where = off ? "Hidden" : slot[i] < 3 ? "Home" : "";
+        name_text(id + 2, app_name(i), 78, y + 26, 308 - text_width(where, F21_5) - 78, roll.page, F22_6, WHITE, off ? .5f : 1, 0);
+        text(id + 3, where, 316, y + 26, F21_5, WHITE, .72f, 2);
         text(id + 4, ">", 336, y + 25, F21_6, WHITE, .45f, 2);
         hit(10, y - 3, 348, 58, H_ARRANGE, i);
     }
@@ -1075,7 +1110,7 @@ static void view_app(void) // one of them
     const bool off = slot[i] == HIDDEN, own = i < APPS;
     scroll_begin();
     app_icon(V0, i, 62, 116, 64, 1);
-    text(V0 + 1, app_name(i), 110, 102, F26_6, WHITE, 1, 0);
+    name_text(V0 + 1, app_name(i), 110, 102, 240, roll.page, F26_6, WHITE, 1, 0);
     if (own) snprintf(s, sizeof s, "Part of the launcher"); else snprintf(s, sizeof s, "Version %u, %u KB", (unsigned)shelf.app[i - APPS].version, (unsigned)(shelf.app[i - APPS].size >> 10));
     text(V0 + 2, s, 110, 132, F21_5, WHITE, .75f, 0);
     float y = 166;
@@ -2563,6 +2598,7 @@ static bool has_lens, had_lens, moving;
 static float lens_x, lens_y;
 
 bool ui_touched(void) { return F.down; }
+bool ui_rolling(void) { return roll.moves; }
 bool ui_busy(void) { return moving || F.down || spread_.on; }
 void ui_redraw(void) { redraw_all = true; }
 
@@ -2595,6 +2631,9 @@ const frame_t *ui_frame(float dt, double ms)
     light_x = roundf(a / l * 25) / 25; light_y = roundf(b / l * 25) / 25;
     glass_light(&scene, light_x, light_y);
 
+    roll.page += dt;
+    if (S.sheet.x < .5f) roll.sheet = 0; else if (st.app < 0) roll.sheet += dt; // they wait behind an app
+    roll.moves = false;
     turn_page();
     talk_step();
     tape_step();

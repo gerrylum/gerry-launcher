@@ -1,0 +1,30 @@
+# Names that are too long for their place, with NAMES="Star Freight,Rooftop Rascal,Dice,WWWWWWWWWWWWWWWWWWW". Each P: at rest, on the way, at the end, back again.
+F 80
+D 184 390
+M 188 90 140
+U
+F 60
+P 1_rest
+F 84
+P 2_way
+F 70
+P 3_end
+D 184 300
+M 184 160 200
+U
+F 60
+P 4_scrolled
+T 4
+F 60
+U
+G 11
+F 60
+P 5_apps
+F 120
+P 6_apps_way
+G 12
+F 60
+P 7_app
+G 6
+F 200
+P 8_card

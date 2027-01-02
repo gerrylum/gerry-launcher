@@ -1,3 +1,2 @@
-Rooftop Rascal: a swipe to the right
-no longer leaves the game during a run
-The button still does
+Long app names scroll in their place
+instead of running into each other

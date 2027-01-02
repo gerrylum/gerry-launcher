@@ -64,6 +64,7 @@ int ui_chime(void);                  // since the last call: 1 for another round
 void ui_redraw(void);
 bool ui_touched(void);             // a finger is down
 bool ui_busy(void);                // something is moving or a finger is down
+bool ui_rolling(void);             // a long name rolls through its place. Needs every frame, but otherwise all is at rest
 void ui_prefetch(bool (*more)(void)); // prepare pictures the next gesture will need
 extern void (*ui_net)(int cmd, const char *a, const char *b); // what the person asks of the network, see online.h
 extern void (*ui_set_clock)(void); // called after env's date or time was changed on screen

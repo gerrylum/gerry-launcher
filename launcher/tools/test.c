@@ -3,6 +3,7 @@
 // cc -o test tools/test.c main/ui.c main/weather.c main/glass.c main/zones.c main/release.c main/logins.c main/package.c main/json.c main/talk_read.c main/tape.c main/clear.c -Imain -I../sdk -lm -ldl && ./test main/assets.bin tools/script.txt <shots dir>
 // With an app on the card: cc -shared -fPIC -o dice.so ../apps/dice/app.c ../apps/dice/dice.c -I../sdk -I../apps/dice -Wa,-I../apps/dice -lm
 // and APP=./dice.so ICON=../apps/dice/icon.bin ./test ... The app then has number 5, as APPS says.
+// NAMES="Star Freight,Rooftop Rascal" puts apps with these names on the card, for names.txt.
 #include "ui.h"
 #include "clear.h"
 #include <dlfcn.h>
@@ -74,6 +75,8 @@ static void card_in(void)
     card = (shelf_t){ .state = CARD_READY, .n = 1, .size_mb = 31900, .nbad = 1, .app = { { "dice", "Dice", "dice.app", { 25, 16, 51, 168 }, true, 1, 700000, 1, icon } }, .bad = { { "notes.app", "damaged, copy it again" } } };
     const char *more = getenv("MORE"); // pretend there are more apps
     for (int i = 1; more && i <= atoi(more) && i < MAX_SHELF; i++) { card.app[i] = card.app[0]; snprintf(card.app[i].id, 13, "copy%d", i); snprintf(card.app[i].name, 20, "Copy %d", i); card.n = i + 1; }
+    char *names = getenv("NAMES"); // or apps with these names, with commas between them
+    if (names) { names = strdup(names); card.n = 0; for (char *t = strtok(names, ","); t && card.n < MAX_SHELF; t = strtok(0, ",")) { card.app[card.n] = card.app[0]; snprintf(card.app[card.n].id, 13, "n%d", card.n); snprintf(card.app[card.n++].name, 20, "%s", t); } free(names); }
     ui_load_app = want; ui_app_alloc = lend;
     ui_shelf(&card);
 }
