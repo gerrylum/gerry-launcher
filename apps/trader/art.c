@@ -16,9 +16,10 @@ const uint8_t *art = trader_bin;
 enum { BALL, ROCK, GLOW, LINE, VESSEL, FAR_BASE };
 typedef struct { uint8_t what, a, moves; rect_t b; uint32_t rgb; float x, y, r, s, t, u; } thing_t;
 #define THINGS 200
+// What is large stays out of the fast memory (APP_SLOW): the launcher takes the fast memory first, and then needs some itself to read the card
 static APP_SLOW thing_t list[THINGS];
 static int count;
-static rect_t was[THINGS]; static int nwas; // where moving things were in the picture before
+static APP_SLOW rect_t was[THINGS]; static int nwas; // where moving things were in the picture before
 static bool all = true;
 static uint16_t *sky;                      // the whole background
 static uint32_t sky_key = 1;
@@ -31,9 +32,9 @@ static struct { int w, h, x, y; } ship;
 #define BASE_H 104
 static uint8_t *base;
 static struct { uint32_t key; int w, h; } base_is;
-static uint8_t ASIN[1025];                 // -1 to 1 -> -90 to 90 degrees, 0 to 255
-static uint8_t ROOT[513];                  // square root, 0 to 255
-static float OVER_[256];                   // 255 over that: a division is a call
+static APP_SLOW uint8_t ASIN[1025];                 // -1 to 1 -> -90 to 90 degrees, 0 to 255
+static APP_SLOW uint8_t ROOT[513];                  // square root, 0 to 255
+static APP_SLOW float OVER_[256];                   // 255 over that: a division is a call
 static APP_FAST const uint8_t BAY[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
 static void had_none(void);
@@ -148,7 +149,7 @@ typedef struct { float z, w, h, y; uint32_t rgb; } ring_t; // the colour of the 
 static float m[9], scale, midx, midy;
 static v3_t rot(v3_t p) { return (v3_t){ m[0] * p.x + m[1] * p.y + m[2] * p.z, m[3] * p.x + m[4] * p.y + m[5] * p.z, m[6] * p.x + m[7] * p.y + m[8] * p.z }; }
 static v3_t flat(v3_t p) { const v3_t q = rot(p); const float k = scale * 9 / (9 + q.z); return (v3_t){ midx + q.x * k, midy + q.y * k, q.z }; }
-static int16_t touched[SHIP_H][2]; // from where to where there is ship in a row: the rest need not be looked at
+static APP_SLOW int16_t touched[SHIP_H][2]; // from where to where there is ship in a row: the rest need not be looked at
 static void tri(v3_t a, v3_t b, v3_t c, uint32_t rgb, bool bright)
 {
     const v3_t u = { b.x - a.x, b.y - a.y, b.z - a.z }, v = { c.x - a.x, c.y - a.y, c.z - a.z };
@@ -553,7 +554,7 @@ int art_changed(rect_t *out)
     int n = 0;
     bool full = all;
     all = false;
-    static rect_t is[THINGS], rested; int nis = 0;
+    static APP_SLOW rect_t is[THINGS]; static rect_t rested; int nis = 0;
     rect_t rests = { 0 }; // a ship that was drawn as before. Once it moves or is gone, its old place has to be drawn again too
     for (int i = 0; i < count; i++) if (list[i].what == VESSEL && !list[i].moves) rests = list[i].b;
     if (rested.x1 && !rests.x1 && nwas < THINGS) was[nwas++] = rested;
