@@ -13,8 +13,8 @@ static const world_t HOME[WORLDS] = {
     { "Goliath", "Gas giant station", 298, 172, 26, 0xffcf8a, { -1, -2, -2, -2,  1, -2 }, DRAWN, 0, 18, true, false },
     { "The Knot", "No questions asked", 68, 362, 18, 0xc9a2ff, { 0, -1,  0, -2, -2,  2 }, DRAWN, 0, 0, false, true },
 };
-world_t WORLD[WORLDS];
-int worlds;
+world_t WORLD[PLACES];
+int worlds, places;
 star_t SUN;
 const part_t PART[PARTS] = {
     { "Hold",   { 0 }, { 0, 1500, 5000, 14000 } },
@@ -37,9 +37,10 @@ static uint32_t hash(uint32_t a, uint32_t b, uint32_t c)
     h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; return h ^ h >> 15;
 }
 static float unit(uint32_t h) { return (h >> 8) / 16777216.f; }
-static int push(int w, int g) { const int i = w * GOODS + g; return (S.push[i / 2] >> (i & 1) * 4 & 15) - 8; }
+static int push(int w, int g) { if (w >= WORLDS) return 0; const int i = w * GOODS + g; return (S.push[i / 2] >> (i & 1) * 4 & 15) - 8; }
 static void set_push(int w, int g, int v)
 {
+    if (w >= WORLDS) return;
     const int i = w * GOODS + g, s = (i & 1) * 4;
     v = v < -8 ? -8 : v > 7 ? 7 : v;
     S.push[i / 2] = (S.push[i / 2] & ~(15 << s)) | (v + 8) << s;
@@ -79,10 +80,21 @@ star_t star_at(int sx, int sy)
     s.cheap = roll(GOODS); do s.dear = roll(GOODS); while (s.dear == s.cheap);
     return s;
 }
-void arrive_at_star(void)
+static void base_at(int x, int y, uint32_t seed)
+{
+    static const char *const N[] = { "Anchor", "Halfway", "Gateway", "Lantern", "Topside", "Freeport", "Ringside", "Crossway" }, *const A[] = { "Dock in the dark", "The last good coffee", "Everyone stops here", "Turning since forever" };
+    world_t *w = &WORLD[worlds];
+    *w = (world_t){ .about = A[seed >> 4 & 3], .x = x, .y = y, .r = 18, .kind = STATION, .seed = seed };
+    strcpy(w->name, S.sx || S.sy ? N[seed >> 8 & 7] : "Hub");
+    w->tint = S.sx || S.sy ? hsv((seed >> 12 & 255) / 256.f, .45f, 1) : 0xffc060;
+    places = worlds + 1;
+}
+static void worlds_at_star(void);
+void arrive_at_star(void) { memset(WORLD, 0, sizeof WORLD); worlds_at_star(); }
+static void worlds_at_star(void)
 {
     SUN = star_at(S.sx, S.sy);
-    if (!S.sx && !S.sy) { memcpy(WORLD, HOME, sizeof WORLD); worlds = WORLDS; return; }
+    if (!S.sx && !S.sy) { memcpy(WORLD, HOME, sizeof HOME); worlds = WORLDS; base_at(130, 164, 0x1234567); return; }
     static const struct { const char *about[3]; int8_t makes[GOODS]; uint8_t hue, wide, air; } K[KINDS] = { // hue: in 256 parts, and how far it may be off
         [GARDEN] = { { "Green hills", "Wide farmland", "Quiet forests" }, { 1, 2, -1, 0, -2, 0 }, 64, 40, 18 },
         [LAVA] = { { "Rivers of fire", "Smelters and ash", "Burning ground" }, { -2, -1, 2, -1, 0, 0 }, 4, 24, 18 },
@@ -117,6 +129,8 @@ void arrive_at_star(void)
         w->seed = (dice << 3) ^ (uint32_t)i * 7919 ^ SUN.seed;
         for (int g = 0; g < GOODS; g++) { int m = K[w->kind].makes[g] + (g == SUN.cheap) - (g == SUN.dear); w->makes[g] = m > 2 ? 2 : m < -2 ? -2 : m; }
     }
+    places = worlds;
+    if (worlds < WORLDS && roll(5) < 3) { const world_t *at = &HOME[slot[worlds]]; base_at(left ? 368 - at->x : at->x, up ? 452 - at->y : at->y, dice); }
 }
 static float steps_to(int sx, int sy) { const star_t s = star_at(sx, sy); return hypotf(s.x - SUN.x, s.y - SUN.y); }
 bool in_reach(int sx, int sy)
@@ -137,7 +151,7 @@ int jump(int sx, int sy)
 {
     S.credits -= fuel_to_star(sx, sy);
     S.day += days_to_star(sx, sy);
-    S.sx = sx; S.sy = sy;
+    S.sx = sx; S.sy = sy; S.job = S.done = 0;
     memset(S.push, 0x88, sizeof S.push);
     arrive_at_star();
     S.world = hash(5000, S.day, 0) % worlds;
@@ -155,7 +169,7 @@ void game_new(uint8_t seed)
     const uint8_t seen = S.flags & (SEEN_TRADE | SEEN_FLY);
     memset(&S, 0, sizeof S);
     S.mark = SAVE_MARK; S.seed = seed; S.best = best; S.flags = STARTED | seen;
-    S.credits = START_CREDITS; S.loan = LOAN; S.hull = HULL; S.world = VERDA;
+    S.credits = START_CREDITS; S.hull = HULL; S.world = VERDA;
     memset(S.push, 0x88, sizeof S.push);
     arrive_at_star();
 }
@@ -165,10 +179,12 @@ static bool load(const void *data, size_t n)
     if (n != sizeof s && n != OLD_SAVE && n != OLD_SAVE2) return false;
     memset(&s, 0, sizeof s);
     memcpy(&s, data, n);
-    if (s.mark != SAVE_MARK || s.world >= WORLDS || s.hull > HULL || s.credits < 0 || s.credits > MOST || s.best < 0 || s.ship >= SHIPS) return false;
+    if (s.mark == OLD_MARK && n <= sizeof s) { if (!s.job && !s.done) s.flags |= WON; s.job = s.done = 0; s.mark = SAVE_MARK; } // the loan was there
+    if (s.mark != SAVE_MARK || s.world >= PLACES || s.hull > HULL || s.credits < 0 || s.credits > MOST || s.best < 0 || s.ship >= SHIPS) return false;
     S = s;
     arrive_at_star();
-    return S.world < worlds && cargo_count() <= hold_size();
+    if (job_now().on && free_room() < 0) S.job = 0;
+    return S.world < places && cargo_count() <= hold_size();
 }
 bool game_load(const void *data, size_t n)
 {
@@ -182,6 +198,8 @@ int part(int p) { return S.parts >> p * 2 & 3; }
 int hold_size(void) { return SHIP[S.ship].hold[part(HOLD)]; }
 int cargo_count(void) { int n = 0; for (int i = 0; i < GOODS; i++) n += S.cargo[i]; return n; }
 int usual(int g) { return GOOD[g].base; }
+int loan(void) { return S.flags & WON ? 0 : LOAN; }
+int free_room(void) { return hold_size() - cargo_count() - job_now().n; }
 
 /* ---------- prices: made from the seed and the day, so nothing of them has to be saved ---------- */
 #define TERM 7 // days that one piece of news lasts
@@ -233,13 +251,14 @@ int deal(int g, int n) // every piece moves the price a little, so buying and se
 int cargo_worth(int w)
 {
     float sum = 0;
+    if (is_base(w)) return 0;
     for (int i = 0; i < GOODS; i++) sum += S.cargo[i] * GOOD[i].base * there(w, i) * told(w, i, S.day);
     return (int)(sum * 15 / 16);
 }
 int cargo_paid(void) { int sum = 0; for (int i = 0; i < GOODS; i++) sum += S.cargo[i] * S.paid[i]; return sum; }
 int most_to_buy(int g)
 {
-    const int room = hold_size() - cargo_count();
+    const int room = free_room();
     int n = S.credits / price(S.world, g);
     if (n > room) n = room;
     while (n && deal(g, n) > S.credits) n--;
@@ -271,7 +290,7 @@ int ship_value(void)
 int ship_price(int k) { return SHIP[k].cost - ship_value(); }
 bool buy_ship(int k)
 {
-    if (k == S.ship || ship_price(k) > S.credits || cargo_count() > SHIP[k].hold[0]) return false;
+    if (k == S.ship || ship_price(k) > S.credits || !sells_ship(S.world, k) || cargo_count() + job_now().n > SHIP[k].hold[0]) return false;
     S.credits -= ship_price(k);
     S.ship = k; S.parts = 0; S.hull = HULL;
     return true;
@@ -287,32 +306,33 @@ void repair(void)
 bool buy_part(int p)
 {
     const int l = part(p) + 1;
-    if (l >= LEVELS || S.credits < part_cost(p)) return false;
+    if (l >= LEVELS || S.credits < part_cost(p) || !sells_part(S.world, p)) return false;
     S.credits -= part_cost(p);
     S.parts += 1 << p * 2;
     return true;
 }
 bool pay_loan(void)
 {
-    if (!S.loan || S.credits < S.loan) return false;
-    S.credits -= S.loan; S.loan = 0; S.flags |= WON;
+    if (!loan() || S.credits < loan()) return false;
+    S.credits -= loan(); S.flags |= WON;
     return true;
 }
 int worth(void)
 {
-    int sum = S.credits - S.loan + ship_value();
+    int sum = S.credits - loan() + ship_value();
     for (int i = 0; i < GOODS; i++) sum += S.cargo[i] * usual(i);
     return sum;
 }
 
 /* ---------- on the way ---------- */
-static int far(int w) // in hundredths of a day with the first engine
+static int between(int a, int w) // in hundredths of a day with the first engine
 {
-    const int dx = WORLD[w].x - WORLD[S.world].x, dy = WORLD[w].y - WORLD[S.world].y;
+    const int dx = WORLD[w].x - WORLD[a].x, dy = WORLD[w].y - WORLD[a].y;
     int q = dx * dx + dy * dy, r = 0;
     while ((r + 1) * (r + 1) <= q) r++;
     return r * 100 / 90;
 }
+static int far(int w) { return between(S.world, w); }
 int days_to(int w)
 {
     static const uint8_t V[LEVELS] = { 100, 75, 55, 40 };
@@ -329,7 +349,7 @@ int meets(int w)
     if (S.cargo[RELICS] && v < .3f && !WORLD[w].lawless) return PATROL;
     int load = 0;
     for (int i = 0; i < GOODS; i++) load += S.cargo[i] * usual(i);
-    return u < .12f + (load > 3000 ? .08f : 0) + (load > 15000 ? .06f : 0) + (WORLD[w].lawless || WORLD[S.world].lawless ? .1f : 0) + .035f * SUN.danger ? PIRATES : CALM;
+    return u < .12f + (load > 3000 ? .08f : 0) + (load > 15000 ? .06f : 0) + (WORLD[w].lawless || WORLD[S.world].lawless ? .1f : 0) + (job_now().risky ? .3f : 0) + .035f * SUN.danger ? PIRATES : CALM;
 }
 void travel(int w)
 {
@@ -342,7 +362,7 @@ void travel(int w)
         set_push(i, g, p > 0 ? (p > d ? p - d : 0) : p < -d ? p + d : 0);
     }
 }
-bool out_of_time(void) { return S.loan && S.day > DAYS; }
+bool out_of_time(void) { return loan() && S.day > DAYS; }
 int tribute(int who)
 {
     int load = 0;
@@ -354,7 +374,7 @@ int loot(void) { return 150 + trouble() * 12 + hash(4000, S.day, S.world) % 200;
 float guns(void) { static const float V[LEVELS] = { .042f, .062f, .09f, .13f }; return V[part(GUNS)] * SHIP[S.ship].guns / 100; }
 int find_cargo(int g, int n)
 {
-    const int room = hold_size() - cargo_count();
+    const int room = free_room();
     if (n > room) n = room;
     if (n > 0) { S.paid[g] = S.paid[g] * S.cargo[g] / (S.cargo[g] + n); S.cargo[g] += n; }
     return n;
@@ -370,6 +390,7 @@ void wreck(void)
 {
     memset(S.cargo, 0, sizeof S.cargo);
     memset(S.paid, 0, sizeof S.paid);
+    S.job = 0;
     S.credits -= S.credits / 4;
     S.day += 2;
     S.hull = 30;
@@ -379,4 +400,107 @@ int lose_cargo(int n)
     int lost = 0;
     for (int g = GOODS - 1; g >= 0 && n; g--) { const int k = S.cargo[g] < n ? S.cargo[g] : n; S.cargo[g] -= k; n -= k; lost += k; }
     return lost;
+}
+
+/* ---------- what there is where: nobody has everything ---------- */
+#define P_(hold, engine, shield, guns) (hold | engine << 1 | shield << 2 | guns << 3)
+#define S_(sparrow, dart, mule, warden, nova) (sparrow << 4 | dart << 5 | mule << 6 | warden << 7 | nova << 8)
+bool is_base(int w) { return WORLD[w].kind == STATION; }
+static uint32_t own(int w, int k) { uint32_t h = (WORLD[w].seed + (uint32_t)k * 7919) * 0x9E3779B1u; h ^= h >> 15; h *= 0x2C1B3C6Du; return h ^ h >> 13; } // a number that belongs to a place
+static int sells(int w)
+{
+    static const uint16_t AT[PLACES] = {
+        [VERDA] = P_(1, 0, 1, 0) | S_(1, 0, 1, 0, 0), [CINDER] = P_(1, 0, 0, 1), [NOVUM] = P_(1, 1, 1, 0) | S_(1, 1, 1, 0, 0), [OCHRE] = P_(0, 1, 0, 0) | S_(0, 1, 0, 0, 0),
+        [GOLIATH] = P_(0, 1, 0, 1) | S_(0, 0, 0, 1, 0), [KNOT] = P_(0, 0, 1, 1), [WORLDS] = P_(1, 1, 1, 1) | S_(0, 1, 0, 1, 1), // Hale and Lumen: nothing at all
+    };
+    if (WORLD[w].kind == DRAWN || (is_base(w) && !S.sx && !S.sy)) return AT[w];
+    const uint32_t h = own(w, 1);
+    if (is_base(w)) return 15 | (16 << h % SHIPS | 16 << (h >> 8) % SHIPS | 16 << (h >> 16) % SHIPS);
+    const bool city = WORLD[w].kind == CITY;
+    if (!city && h % 5 < 2) return 0;
+    int s = 1 << (h >> 4) % PARTS | 1 << (h >> 8) % PARTS | (city ? 1 << (h >> 12) % PARTS : 0);
+    if (city || h >> 16 & 1) s |= 16 << (h >> 17) % SHIPS;
+    if (city) s |= 16 << (h >> 22) % SHIPS;
+    return s;
+}
+bool sells_part(int w, int p) { return sells(w) >> p & 1; }
+bool sells_ship(int w, int k) { return sells(w) >> (4 + k) & 1; }
+int ships_for_sale(int w) { int n = 0; for (int k = 0; k < SHIPS; k++) n += sells_ship(w, k); return n; }
+static int nearest(int mask) { int best = -1; for (int w = 0; w < places; w++) if (w != S.world && sells(w) & mask && (best < 0 || far(w) < far(best))) best = w; return best; }
+int where_part(int p) { return nearest(1 << p); }
+int where_ships(void) { return nearest(31 << 4); }
+int games(int w)
+{
+    static const uint8_t AT[PLACES] = { [NOVUM] = REELS, [OCHRE] = DICE, [KNOT] = DICE | ROCKET, [WORLDS] = DICE | REELS | ROCKET };
+    if (WORLD[w].kind == DRAWN) return AT[w];
+    if (is_base(w)) return DICE | REELS | ROCKET;
+    const uint32_t h = own(w, 2);
+    return WORLD[w].lawless ? DICE | (h & 1 ? REELS : ROCKET) : h % 4 == 0 ? 1 << (h >> 8) % 3 : 0;
+}
+int most_to_bet(int w) { return (is_base(w) ? 5000 : WORLD[w].lawless ? 2000 : 500) * (SUN.out < 4 ? 1 : 2); }
+
+/* ---------- jobs: one at a time, made from when they were offered ---------- */
+#define WEEK 5
+static job_t job_of(int term, int slot)
+{
+    static const char *const W[3][4] = { { "Mail", "Seeds", "Spare parts", "Books" }, { "Machines", "Furniture", "Solar panels", "Robots" }, { "Sealed boxes", "Odd statues", "Humming crates", "Unmarked tins" } };
+    const uint32_t h = hash(6000 + slot, term, 0);
+    job_t j = { true, slot == 2, h % worlds, 0, 0, 0, W[slot][h >> 8 & 3] };
+    const int way = between(worlds, j.to), k = h >> 16;
+    j.n = slot == 0 ? 5 + k % 8 : slot == 1 ? 16 + k % 25 : 8 + k % 10;
+    j.pay = j.n * (16 + way / 10) * (slot == 2 ? 2 : 1) * (100 + trouble() / 30 * 25) / 100 + 60; j.pay -= j.pay % 5;
+    j.last = term * WEEK + WEEK + 1 + (way + 99) / 100 + (slot == 1);
+    return j;
+}
+job_t job_now(void)
+{
+    const int now = S.day / WEEK, term = now - ((now - (S.job >> 2)) & 31);
+    if (!(S.job & 128) || term < 0 || places == worlds) return (job_t){ 0 };
+    job_t j = job_of(term, S.job & 3);
+    return S.day > j.last + 20 ? (job_t){ 0 } : j;
+}
+job_t job_offer(int slot) // each only once
+{
+    const int term = S.day / WEEK;
+    job_t j = { 0 };
+    if (is_base(S.world)) { j = job_of(term, slot); if (S.done >> 3 == (term & 31) && S.done >> slot & 1) j.on = false; }
+    return j;
+}
+bool job_take(int slot)
+{
+    const job_t j = job_offer(slot);
+    if (!j.on || job_now().on || j.n > free_room()) return false;
+    const int term = S.day / WEEK & 31;
+    S.job = 128 | term << 2 | slot;
+    S.done = term << 3 | (S.done >> 3 == term ? S.done & 7 : 0) | 1 << slot;
+    return true;
+}
+void job_drop(void) { S.job = 0; }
+int job_arrive(bool *late)
+{
+    const job_t j = job_now();
+    if (!j.on || j.to != S.world) return 0;
+    S.job = 0;
+    *late = S.day > j.last;
+    const int pay = *late ? j.pay * 2 / 5 : j.pay;
+    S.credits += pay;
+    return pay;
+}
+
+/* ---------- a starbase has no market: goods for goods, and the house keeps a part ---------- */
+int swap_value(int g) { const int v = (int)(usual(g) * (.86f + .28f * unit(hash(7000, g, S.day / 4))) + .5f); return v; }
+int swap_gets(int give, int get, int n) { return n * swap_value(give) * 92 / 100 / swap_value(get); }
+int swap_most(int give, int get)
+{
+    if (give == get) return 0;
+    int n = S.cargo[give];
+    while (n && (swap_gets(give, get, n) - n > free_room() || S.cargo[get] + swap_gets(give, get, n) > 255)) n--;
+    return swap_gets(give, get, n) ? n : 0;
+}
+void swap(int give, int get, int n)
+{
+    const int m = swap_gets(give, get, n), paid = S.paid[get] * S.cargo[get] + S.paid[give] * n;
+    if (give == get || n > swap_most(give, get) || m < 1) return;
+    S.cargo[give] -= n; S.cargo[get] += m;
+    const int each = paid / S.cargo[get]; S.paid[get] = each > 65535 ? 65535 : each;
 }

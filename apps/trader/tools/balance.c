@@ -9,7 +9,7 @@ static int from_out = -1, last_day = DAYS, jumps; // for the stars further out: 
 static int play(int seed, int skill, int *paid_on)
 {
     game_new(seed); S.best = 0; srand(seed * 31 + skill);
-    if (from_out >= 0) { S.sx = from_out; arrive_at_star(); S.world = 0; S.loan = 0; S.day = 60; S.credits = 10000; S.parts = 0x15; S.record = from_out; }
+    if (from_out >= 0) { S.sx = from_out; arrive_at_star(); S.world = 0; S.flags |= WON; S.day = 60; S.credits = 10000; S.parts = 0x15; S.record = from_out; }
     *paid_on = 0;
     for (int trips = 0; S.day <= last_day && trips < 200; trips++) {
         int keep[GOODS] = { 0 };
@@ -65,6 +65,14 @@ int main(void)
         for (int s = 0; s < 256; s++) { int d, w = play(s, k, &d); if (d) won++, days += d; sum += w; if (w < low) low = w; if (w > high) high = w; }
         printf("skill %d: %d%% paid, on day %d on average. Worth at the end %ld (%d to %d)\n", k, won * 100 / 256, won ? days / won : 0, sum / 256, low, high);
     }
+    { int won = 0, when = 0; long sum = 0; // only carries what starbases want carried, with a flight back each time
+      for (int s = 0; s < 256; s++) { game_new(s); S.best = 0; travel(worlds); while (S.day <= DAYS && loan()) {
+          int b = -1; if (part(HOLD) < 2 && S.credits > part_cost(HOLD) + 300) buy_part(HOLD); if (S.hull < 60) repair();
+          for (int k = 0; k < 3; k++) { const job_t j = job_offer(k); if (j.on && j.n <= free_room() && (b < 0 || j.pay > job_offer(b).pay)) b = k; }
+          if (b < 0) { S.day++; if (S.credits >= LOAN) pay_loan(); continue; }
+          job_take(b); const int to = job_now().to; bool late; const int who = meets(to); travel(to); if (who) S.credits -= tribute(who) < S.credits ? tribute(who) : S.credits; job_arrive(&late); if (hurt(12)) wreck(); pay_loan(); travel(worlds); if (hurt(12)) wreck(); pay_loan(); }
+          if (!loan()) won++, when += S.day; sum += worth(); }
+      printf("only jobs: %d%% paid, on day %d, worth %ld\n", won * 100 / 256, won ? when / won : 0, sum / 256); }
     printf("larger ships bought: %d\n", ships);
     printf("jumps: %d\n", jumps);
     last_day = 90;

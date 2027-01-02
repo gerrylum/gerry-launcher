@@ -56,8 +56,8 @@ int OUT(frame)(float dt, double ms) // 1 if the picture changed
     const bool any = f->nrects;
     paint(f);
     ui_prefetch(yes);
-    knock_t k[8];
-    for (int i = 0, m = ui_knocks(k, 8); i < m; i++) sound_knock(&k[i]);
+    knock_t k[16];
+    for (int i = 0, m = ui_knocks(k, 16); i < m; i++) sound_knock(&k[i]);
     if (ui_app_saved(id, fresh, &n)) { memcpy(kept, fresh, n); nkept = n; }
     if (any) for (int i = 0; i < SCR_W * SCR_H; i++) { const int q = fb[i]; rgba[i * 4] = (q >> 11) * 255 / 31; rgba[i * 4 + 1] = (q >> 5 & 63) * 255 / 63; rgba[i * 4 + 2] = (q & 31) * 255 / 31; rgba[i * 4 + 3] = 255; }
     return any;

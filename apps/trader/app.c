@@ -3,6 +3,7 @@
 #include <string.h>
 #include "art.h"
 #include "flight.h"
+#include "sounds.h"
 #define WHITE 0xFFFFFF
 #define SOFT 0xAEB6C8
 #define GOOD_ 0x6CF0A8
@@ -12,18 +13,20 @@
 #define MID (SCR_W / 2)
 static const os_t *os;
 static int SMALL, BODY, BIG, HUGE_, pic[GOOD_SIZES][GOODS], sign[SIGNS];
-static enum { TITLE, INTRO, DOCK, MARKET, DEAL, YARD, MAP, DEST, MEET, FLY, BANK, OVER, SHIPYARD, EVENT, STARS, WARP } page;
+static enum { TITLE, INTRO, DOCK, MARKET, DEAL, YARD, MAP, DEST, MEET, FLY, BANK, OVER, SHIPYARD, EVENT, STARS, WARP, SWAP, JOBS, GAMES, PLAY_DICE, PLAY_REELS, PLAY_ROCKET } page;
 static bool ready, moving = true, autopilot, traded;
 static uint32_t luck = 1;        // never the same twice: made from when things are touched
 static struct { int what, good, n, cost, world, found; bool told, skip, ends, fight; char say[2][40]; } E; // what is met on the way
 static int pickx, picky, prize; // the star that is looked at on the chart, and what the jump paid
+static int give, get;           // goods to swap
+static struct { int stake, pick, on, won, face[2], reel[3], stopped; float t, top, x; } B = { .stake = 50, .face = { 3, 4 }, .reel = { 5, 4, 5 } }; // a game for money. on: 1 running, 2 over
 static int look_at;             // the ship on show
 static int chosen, amount, target, foe, sel;
 static float want, age, clock_, toast_left, sound_in;
 static char toast[44], line[64];
 static uint32_t toast_rgb;
 static struct { int world; float x, y, r, turn; } ball; // the world on the screen moves and grows from page to page
-enum { A_NEW, A_GO_ON, A_INTRO, A_MARKET, A_YARD, A_MAP, A_BACK, A_DOCK, A_FLY, A_AUTO, A_PAY, A_FIGHT, A_RUN, A_BANK, A_LOAN, A_LESS, A_MORE, A_NONE, A_ALL, A_DEAL, A_REPAIR, A_BUY, A_STEER, A_SHIPS, A_NEXT, A_LAST, A_TAKE, A_YES, A_NO, A_STARS, A_JUMP, A_GOOD = 40, A_WORLD = 50, A_PART = 60, A_STAR = 80 };
+enum { A_NEW, A_GO_ON, A_INTRO, A_MARKET, A_YARD, A_MAP, A_BACK, A_DOCK, A_FLY, A_AUTO, A_PAY, A_FIGHT, A_RUN, A_BANK, A_LOAN, A_LESS, A_MORE, A_NONE, A_ALL, A_DEAL, A_REPAIR, A_BUY, A_STEER, A_SHIPS, A_NEXT, A_LAST, A_TAKE, A_YES, A_NO, A_STARS, A_JUMP, A_SWAP, A_JOBS, A_GAMES, A_DO_SWAP, A_TAKE_JOB, A_DROP, A_GOOD = 40, A_WORLD = 50, A_PART = 60, A_STAR = 80, A_GIVE = 110, A_GET = 116, A_JOB = 122, A_GAME = 126, A_BET = 130, A_PLAY = 134, A_BAR, A_STAKE_LESS, A_STAKE_MORE, A_LEAVE };
 
 static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 static void knock(float speed, float pitch, bool sharp) { const knock_t k = { speed, 0, pitch, sharp }; os->knock(&k); }
@@ -95,22 +98,25 @@ static void view_dock(void)
     for (int i = 0; i < 2; i++) { const news_t n = news(i); if (n.on && n.world == S.world) about = dear(line, sizeof line, &n), c = GOLD; }
     text(about, MID, 278, SMALL, c, ALIGN_MIDDLE);
     char b[48];
-    if (S.loan && S.credits >= S.loan) { box(44, 297, 280, 40, 20, GOLD, 1); text("Pay off your loan", MID, 318, SMALL, DARK, ALIGN_MIDDLE); }
+    if (loan() && S.credits >= loan()) { box(44, 297, 280, 40, 20, GOLD, 1); text("Pay off your loan", MID, 318, SMALL, DARK, ALIGN_MIDDLE); }
     else {
-        if (S.loan) os->print(b, sizeof b, "Loan %s, %d days left", num(a, S.loan), DAYS - S.day < 0 ? 0 : DAYS - S.day); else os->print(b, sizeof b, "Free trader, worth %s", num(a, worth()));
-        text(b, MID, 312, SMALL, S.loan && DAYS - S.day < 12 ? BAD : SOFT, ALIGN_MIDDLE);
+        if (loan()) os->print(b, sizeof b, "Loan %s, %d days left", num(a, loan()), DAYS - S.day < 0 ? 0 : DAYS - S.day); else os->print(b, sizeof b, "Free trader, worth %s", num(a, worth()));
+        text(b, MID, 312, SMALL, loan() && DAYS - S.day < 12 ? BAD : SOFT, ALIGN_MIDDLE);
     }
-    if (S.loan) os->touch(40, 292, 288, 46, A_BANK, TOUCH_TAP);
-    static const struct { const char *s; int sign, act; } T[3] = { { "Market", SIGN_TRADE, A_MARKET }, { "Ship", SIGN_SHIP, A_YARD }, { "Travel", SIGN_MAP, A_MAP } };
-    for (int i = 0; i < 3; i++) {
-        const float x = 12 + i * 117; const bool first = (traded ? 2 : 0) == i;
-        box(x, 342, 110, 84, 22, first ? tint() : WHITE, first ? 1 : .15f);
-        os->stencil(id++, sign[T[i].sign], x + 55, 369, first ? DARK : WHITE, 1); text(T[i].s, x + 55, 407, SMALL, first ? DARK : WHITE, ALIGN_MIDDLE);
-        os->touch(x - 3, 338, 117, 100, T[i].act, TOUCH_TAP);
+    if (loan()) os->touch(40, 292, 288, 46, A_BANK, TOUCH_TAP);
+    const bool base = is_base(S.world), play = games(S.world);
+    const int n = 3 + base + play; int can = 0, first = traded ? n - 1 : 0;
+    for (int i = 0; i < PARTS; i++) can |= part(i) + 1 < LEVELS && part_cost(i) <= S.credits && sells_part(S.world, i);
+    const struct { const char *s; int sign, act; bool on; } T[5] = { { base ? "Swap" : "Market", SIGN_TRADE, base ? A_SWAP : A_MARKET, true }, { "Jobs", SIGN_CRATE, A_JOBS, base }, { "Ship", SIGN_SHIP, A_YARD, true }, { "Play", SIGN_DICE, A_GAMES, play }, { n > 4 ? "Fly" : "Travel", SIGN_MAP, A_MAP, true } };
+    const float gap = n > 4 ? 5 : 7, w_ = (344 - gap * (n - 1)) / n;
+    for (int i = 0, k = 0; i < 5; i++) {
+        if (!T[i].on) continue;
+        const float x = 12 + k * (w_ + gap); const bool f = first == k++;
+        box(x, 342, w_, 84, 22, f ? tint() : WHITE, f ? 1 : .15f);
+        os->stencil(id++, sign[T[i].sign], x + w_ / 2, 369, f ? DARK : WHITE, 1); text(T[i].s, x + w_ / 2, 407, SMALL, f ? DARK : WHITE, ALIGN_MIDDLE);
+        os->touch(x - 3, 338, w_ + gap, 100, T[i].act, TOUCH_TAP);
+        if (T[i].act == A_YARD && (S.hull < 40 || can)) os->box(id++, x + w_ - 19, 350, 12, 12, 6, S.hull < 40 ? BAD : GOLD, 1); // needs a repair, or something new is within reach
     }
-    bool can = false; for (int i = 0; i < PARTS; i++) can |= part(i) + 1 < LEVELS && part_cost(i) <= S.credits;
-    if (S.hull >= 40 && can) os->box(id++, 218, 350, 12, 12, 6, GOLD, 1); // something new is within reach
-    if (S.hull < 40) { os->box(id++, 217, 349, 14, 14, 7, BAD, 1); }
     tell(68);
 }
 static void view_market(void)
@@ -122,6 +128,7 @@ static void view_market(void)
     const float one = 344.f / hold_size(); float x = 12;
     box(12, 62, 344, 8, 4, WHITE, .15f);
     for (int g = 0; g < GOODS; g++) if (S.cargo[g]) { box(x, 62, S.cargo[g] * one, 8, 4, C[g], 1); x += S.cargo[g] * one; } else id++;
+    if (job_now().on) box(x, 62, job_now().n * one, 8, 4, WHITE, .8f);
     for (int g = 0; g < GOODS; g++) {
         const float X = g & 1 ? 188 : 12, Y = 82 + g / 2 * 116; const int p = price(S.world, g), u = usual(g), n = S.cargo[g];
         box(X, Y, 168, 108, 22, WHITE, n ? .17f : .1f);
@@ -154,7 +161,7 @@ static void view_deal(void)
     box(at - 17, 235, 34, 34, 17, WHITE, 1);
     os->touch(0, 168, MID, 116, A_LESS, TOUCH_DRAG); os->touch(MID, 168, MID, 116, A_MORE, TOUCH_DRAG);
     button(12, 290, 168, 52, "Sell all", A_NONE, false, n > 0); button(188, 290, 168, 52, "Fill up", A_ALL, false, most > 0);
-    if (amount) os->print(line, sizeof line, amount > 0 ? "Buy for %s" : "Sell for %s", num(b, deal(g, amount))); else os->print(line, sizeof line, n ? "Slide to buy or sell" : most ? "Slide to buy" : cargo_count() >= hold_size() ? "Your hold is full" : "Too expensive");
+    if (amount) os->print(line, sizeof line, amount > 0 ? "Buy for %s" : "Sell for %s", num(b, deal(g, amount))); else os->print(line, sizeof line, n ? "Slide to buy or sell" : most ? "Slide to buy" : free_room() <= 0 ? "Your hold is full" : "Too expensive");
     button(12, 352, 344, 70, line, A_DEAL, true, amount != 0);
     if (!amount) id--;
 }
@@ -162,11 +169,13 @@ static void view_yard(void)
 {
     char a[20];
     head(SHIP[S.ship].name, A_DOCK);
-    box(MID - 84, 146, 168, 36, 18, WHITE, .15f); text("Other ships", MID, 165, SMALL, WHITE, ALIGN_MIDDLE); os->touch(0, 68, SCR_W, 118, A_SHIPS, TOUCH_TAP);
+    box(MID - 84, 146, 168, 36, 18, WHITE, .15f); 
+    if (ships_for_sale(S.world) > sells_ship(S.world, S.ship)) { text("Other ships", MID, 165, SMALL, WHITE, ALIGN_MIDDLE); os->touch(0, 68, SCR_W, 118, A_SHIPS, TOUCH_TAP); }
+    else { const int w = where_ships(); if (w >= 0) os->print(line, sizeof line, "Ships: %s", WORLD[w].name); text(w >= 0 ? line : "No ships here", MID, 165, SMALL, SOFT, ALIGN_MIDDLE); }
     for (int i = 0; i < PARTS; i++) {
-        const float X = i & 1 ? 188 : 12, Y = 190 + i / 2 * 82; const int l = part(i); const bool on = sel == i;
+        const float X = i & 1 ? 188 : 12, Y = 190 + i / 2 * 82; const int l = part(i); const bool on = sel == i, here = sells_part(S.world, i);
         box(X, Y, 168, 74, 20, on ? tint() : WHITE, on ? .38f : .12f);
-        text(PART[i].name, X + 14, Y + 24, SMALL, WHITE, ALIGN_LEFT);
+        text(PART[i].name, X + 14, Y + 24, SMALL, here ? WHITE : 0x868ea0, ALIGN_LEFT);
         for (int k = 0; k < LEVELS; k++) box(X + 104 + k * 14, Y + 18, 10, 12, 3, k <= l ? tint() : WHITE, k <= l ? 1 : .2f);
         if (i == HOLD) os->print(line, sizeof line, "%d crates", hold_size());
         text(i == HOLD ? line : PART[i].does[l], X + 14, Y + 52, SMALL, SOFT, ALIGN_LEFT);
@@ -175,6 +184,7 @@ static void view_yard(void)
     if (sel >= 0) {
         const int l = part(sel);
         if (l + 1 == LEVELS) { text("The best there is", MID, 390, BODY, SOFT, ALIGN_MIDDLE); return; }
+        if (!sells_part(S.world, sel)) { const int w = where_part(sel); text("Not sold here.", MID, 376, BODY, WHITE, ALIGN_MIDDLE); if (w >= 0) os->print(line, sizeof line, "%s has it.", WORLD[w].name); text(w >= 0 ? line : "Try another star.", MID, 406, SMALL, SOFT, ALIGN_MIDDLE); return; }
         if (sel == HOLD) os->print(line, sizeof line, "%d crates", SHIP[S.ship].hold[l + 1]);
         text(sel == HOLD ? line : PART[sel].does[l + 1], 20, 378, SMALL, WHITE, ALIGN_LEFT); text("is next", 20, 404, SMALL, SOFT, ALIGN_LEFT);
         os->print(line, sizeof line, "Buy %s", num(a, part_cost(sel))); button(166, 358, 190, 66, line, A_BUY, true, S.credits >= (int)part_cost(sel));
@@ -192,15 +202,18 @@ static void view_map(void)
     os->print(line, sizeof line, "Day %d", S.day); text(line, 240, 34, SMALL, SOFT, ALIGN_RIGHT);
     box(256, 12, 100, 42, 21, WHITE, .18f); text("Stars", 306, 34, SMALL, WHITE, ALIGN_MIDDLE); os->touch(246, 0, 122, 62, A_STARS, TOUCH_TAP);
     const int load = cargo_count(), was = load ? cargo_paid() : 0;
-    for (int w = 0; w < worlds; w++) {
+    const job_t job = job_now();
+    for (int w = 0; w < places; w++) {
         const world_t *d = &WORLD[w]; const bool here = w == S.world;
         const float y = d->y + d->r + 19;
         if (here) os->ring(id++, d->x, d->y, d->r + 8, 2, 1, WHITE, .9f); else id++;
         text(d->name, d->x, y, SMALL, here ? WHITE : SOFT, ALIGN_MIDDLE);
-        if (load && !here) { const int win = cargo_worth(w) - was; os->print(line, sizeof line, "%s%s", win >= 0 ? "+" : "", num(a, win)); text(line, d->x, y + 21, SMALL, win > 0 ? GOOD_ : BAD, ALIGN_MIDDLE); } else id++;
+        if (load && !here && !is_base(w)) { const int win = cargo_worth(w) - was; os->print(line, sizeof line, "%s%s", win >= 0 ? "+" : "", num(a, win)); text(line, d->x, y + 21, SMALL, win > 0 ? GOOD_ : BAD, ALIGN_MIDDLE); } else id++;
         bool hot = false; for (int i = 0; i < 2; i++) { const news_t n = news(i); hot |= n.on && n.world == w; }
         if (hot) os->box(id, d->x + d->r - 4, d->y - d->r - 6, 16, 16, 8, GOLD, 1);
         id++;
+        if (job.on && job.to == w) { os->box(id, d->x - d->r - 13, d->y - d->r - 7, 22, 22, 7, 0x8fd8ff, 1); os->box(id + 1, d->x - d->r - 8, d->y - d->r + 1, 12, 2, 1, DARK, 1); } // the crates go there
+        id += 2;
         os->touch(d->x - 48, d->y - 44, 96, 100, here ? A_DOCK : A_WORLD + w, TOUCH_TAP);
     }
 }
@@ -212,8 +225,14 @@ static void view_dest(void)
     text(w->name, MID, 180, BIG, WHITE, ALIGN_MIDDLE);
     const int d = days_to(target);
     os->print(line, sizeof line, "%d day%s, fuel %d", d, d == 1 ? "" : "s", fuel_to(target)); text(line, MID, 212, SMALL, SOFT, ALIGN_MIDDLE);
+    // what else there is
+    const struct { bool on; int sign; const char *s; float x; } H[4] = { { ships_for_sale(target) > 0, SIGN_SHIP, "Ships", 31 }, { sells_part(target, 0) || sells_part(target, 1) || sells_part(target, 2) || sells_part(target, 3), SIGN_PARTS, "Parts", 98 }, { games(target) != 0, SIGN_DICE, "Play", 271 }, { is_base(target), SIGN_CRATE, "Jobs", 335 } };
+    for (int i = 0; i < 4; i++) { if (H[i].on) { os->stencil(id, sign[H[i].sign], H[i].x, 96, WHITE, .75f); os->text(id + 1, H[i].s, H[i].x, 130, SMALL, SOFT, 1, ALIGN_MIDDLE); } id += 2; }
     const char *k[2] = { "Cheap there", "Wanted there" };
-    for (int s = 0; s < 2; s++) {
+    if (is_base(target)) {
+        box(12, 232, 344, 78, 20, WHITE, .1f);
+        text("A starbase has no market.", MID, 256, SMALL, WHITE, ALIGN_MIDDLE); text("You swap goods for goods.", MID, 284, SMALL, SOFT, ALIGN_MIDDLE);
+    } else for (int s = 0; s < 2; s++) {
         const float X = s ? 188 : 12; int n = 0;
         box(X, 232, 168, 78, 20, WHITE, .1f); text(k[s], X + 84, 251, SMALL, s ? BAD : GOOD_, ALIGN_MIDDLE);
         int of[GOODS]; for (int g = 0; g < GOODS; g++) if (s ? w->makes[g] < 0 : w->makes[g] > 0) of[n++] = g;
@@ -222,7 +241,10 @@ static void view_dest(void)
         id += 4;
     }
     news_t hot = { 0 }; for (int i = 0; i < 2; i++) { const news_t n = news(i); if (n.on && n.world == target) hot = n; }
-    if (hot.on) text(dear(line, sizeof line, &hot), MID, 332, SMALL, GOLD, ALIGN_MIDDLE);
+    const job_t job = job_now();
+    if (job.on && job.to == target) { os->print(line, sizeof line, d + S.day > job.last ? "Your job: too late for full pay" : "Your job pays %s there", num(a, job.pay)); text(line, MID, 332, SMALL, GOLD, ALIGN_MIDDLE); }
+    else if (is_base(target)) text("Fly through the rings to dock.", MID, 332, SMALL, SOFT, ALIGN_MIDDLE);
+    else if (hot.on) text(dear(line, sizeof line, &hot), MID, 332, SMALL, GOLD, ALIGN_MIDDLE);
     else if (cargo_count()) { const int win = cargo_worth(target) - cargo_paid(); os->print(line, sizeof line, "Your cargo: about %s%s", win >= 0 ? "+" : "", num(a, win)); text(line, MID, 332, SMALL, win > 0 ? GOOD_ : BAD, ALIGN_MIDDLE); }
     else text("Your hold is empty", MID, 332, SMALL, SOFT, ALIGN_MIDDLE);
     button(12, 354, 168, 70, "Fly", A_FLY, true, true);
@@ -261,12 +283,12 @@ static void view_bank(void)
 {
     char a[20], b[20];
     head("Your loan", A_DOCK);
-    text(num(a, S.loan), MID, 130, HUGE_, GOLD, ALIGN_MIDDLE);
+    text(num(a, loan()), MID, 130, HUGE_, GOLD, ALIGN_MIDDLE);
     const int d = DAYS - S.day; os->print(line, sizeof line, "%d day%s left to pay", d < 0 ? 0 : d, d == 1 ? "" : "s"); text(line, MID, 180, BODY, d < 12 ? BAD : WHITE, ALIGN_MIDDLE);
     box(30, 222, 308, 14, 7, WHITE, .16f); box(30, 222, 308 * clampf((float)S.credits / LOAN, .045f, 1), 14, 7, GOLD, 1);
-    if (S.credits < S.loan) { os->print(line, sizeof line, "You still need %s", num(b, S.loan - S.credits)); text(line, MID, 264, SMALL, SOFT, ALIGN_MIDDLE); text("After day 60 the bank", MID, 302, SMALL, SOFT, ALIGN_MIDDLE); text("takes your ship.", MID, 328, SMALL, SOFT, ALIGN_MIDDLE); }
+    if (S.credits < loan()) { os->print(line, sizeof line, "You still need %s", num(b, loan() - S.credits)); text(line, MID, 264, SMALL, SOFT, ALIGN_MIDDLE); text("After day 60 the bank", MID, 302, SMALL, SOFT, ALIGN_MIDDLE); text("takes your ship.", MID, 328, SMALL, SOFT, ALIGN_MIDDLE); }
     else text("You can be free today.", MID, 276, BODY, WHITE, ALIGN_MIDDLE);
-    button(12, 352, 344, 70, "Pay it all", A_LOAN, true, S.credits >= S.loan);
+    button(12, 352, 344, 70, "Pay it all", A_LOAN, true, S.credits >= loan());
 }
 static void view_over(void)
 {
@@ -294,7 +316,7 @@ static void view_shipyard(void)
     for (int i = 0; i < 4; i++) { const float X = i & 1 ? 196 : 20, Y = 270 + i / 2 * 28; text(N[i], X, Y, SMALL, SOFT, ALIGN_LEFT); box(X + 72, Y - 5, 82, 10, 5, WHITE, .16f); box(X + 72, Y - 5, 82 * v[i], 10, 5, tint(), 1); }
     const int p = ship_price(look_at);
     if (look_at == S.ship) { text("This is your ship.", MID, 330, SMALL, SOFT, ALIGN_MIDDLE); button(12, 352, 344, 70, "Back to work", A_YARD, false, true); return; }
-    const bool fits = cargo_count() <= k->hold[0];
+    const bool fits = cargo_count() + job_now().n <= k->hold[0];
     if (!fits) text("Too small for your cargo.", MID, 330, SMALL, BAD, ALIGN_MIDDLE); else { char b[20]; os->print(line, sizeof line, "%s less %s for yours", num(a, k->cost), num(b, ship_value())); text(line, MID, 330, SMALL, SOFT, ALIGN_MIDDLE); }
     os->print(line, sizeof line, p < 0 ? "Swap and get %s" : "Buy for %s", num(a, p < 0 ? -p : p)); button(12, 352, 344, 70, line, A_TAKE, true, fits && p <= S.credits);
 }
@@ -311,7 +333,8 @@ static void view_stars(void)
     float x, y; star_xy(&s, &x, &y); os->ring(id++, x, y, 17, 2, 1, WHITE, 1);
     box(0, 296, SCR_W, 152, 0, 0x0b0d18, .78f);
     text(s.name, 16, 314, BODY, WHITE, ALIGN_LEFT);
-    if (s.out) { os->print(line, sizeof line, "%d jump%s out", s.out, s.out == 1 ? "" : "s"); text(line, SCR_W - 16, 314, SMALL, SOFT, ALIGN_RIGHT); } else text("Where it all began", SCR_W - 16, 314, SMALL, SOFT, ALIGN_RIGHT);
+    if (!here && job_now().on) text("You would lose your job", SCR_W - 16, 314, SMALL, BAD, ALIGN_RIGHT);
+    else if (s.out) { os->print(line, sizeof line, "%d jump%s out", s.out, s.out == 1 ? "" : "s"); text(line, SCR_W - 16, 314, SMALL, SOFT, ALIGN_RIGHT); } else text("Where it all began", SCR_W - 16, 314, SMALL, SOFT, ALIGN_RIGHT);
     text("Danger", 16, 346, SMALL, SOFT, ALIGN_LEFT);
     for (int i = 0; i < 5; i++) box(98 + i * 13, 341, 9, 10, 3, i < s.danger ? BAD : WHITE, i < s.danger ? 1 : .2f);
     if (s.cheap >= 0) { os->stencil(id++, sign[SIGN_DOWN], 222, 347, GOOD_, 1); os->picture(id++, pic[0][s.cheap], 248, 346, 1); os->stencil(id++, sign[SIGN_UP], 304, 347, BAD, 1); os->picture(id++, pic[0][s.dear], 330, 346, 1); } else text("No surprises", SCR_W - 16, 344, SMALL, SOFT, ALIGN_RIGHT);
@@ -356,14 +379,14 @@ static void event_new(void)
     static int before = -1;
     memset(&E, 0, sizeof E);
     E.found = F.found;
-    do E.what = roll(EVENTS); while (E.what == before || (E.what == PEDDLER && (cargo_count() >= hold_size() || S.credits < 40)) || (E.what == RACER && S.credits < 100));
+    do E.what = roll(EVENTS); while (E.what == before || (E.what == PEDDLER && (free_room() <= 0 || S.credits < 40)) || (E.what == RACER && S.credits < 100));
     before = E.what;
     E.good = roll(GOODS); E.n = 3 + roll(4 + hold_size() / 5);
     do E.world = roll(worlds); while (E.world == S.world || E.world == target);
     if (E.what == PEDDLER) {
         int one = usual(E.good) * (50 + roll(16)) / 100; // about half
         while (one * 2 > S.credits && E.good) one = usual(--E.good) * 11 / 20;
-        if (E.n > hold_size() - cargo_count()) E.n = hold_size() - cargo_count();
+        if (E.n > free_room()) E.n = free_room();
         if (one * E.n > S.credits) E.n = S.credits / one;
         E.cost = one * E.n;
     }
@@ -432,10 +455,174 @@ static void draw_event(void)
     }
 }
 
+/* ---------- at a starbase: goods for goods, and jobs ---------- */
+static void tile(float x, float y, int g, int act, bool on, bool dim, int n)
+{
+    box(x, y, 54, 78, 16, on ? tint() : WHITE, on ? .45f : dim ? .05f : .12f);
+    os->picture(id++, pic[0][g], x + 27, y + 27, dim ? .35f : 1);
+    os->print(line, sizeof line, "%d", n); text(line, x + 27, y + 61, SMALL, dim ? 0x6a7080 : WHITE, ALIGN_MIDDLE);
+    if (!dim) os->touch(x - 2, y - 2, 58, 82, act, TOUCH_TAP);
+}
+static void view_swap(void)
+{
+    char a[20];
+    head("Swap", A_DOCK);
+    text("You give", 14, 80, SMALL, SOFT, ALIGN_LEFT); text("on board", 354, 80, SMALL, SOFT, ALIGN_RIGHT);
+    for (int g = 0; g < GOODS; g++) tile(12 + g * 58, 96, g, A_GIVE + g, g == give && S.cargo[g], !S.cargo[g], S.cargo[g]);
+    text("You get", 14, 194, SMALL, SOFT, ALIGN_LEFT); text("worth here", 354, 194, SMALL, SOFT, ALIGN_RIGHT);
+    for (int g = 0; g < GOODS; g++) tile(12 + g * 58, 210, g, A_GET + g, g == get, g == give, swap_value(g));
+    const int all = swap_most(give, get);
+    const float at = 30 + 308 * (all ? (float)amount / all : 0);
+    box(30, 316, 308, 12, 6, WHITE, .16f);
+    if (amount) box(30, 316, at - 30, 12, 6, tint(), 1);
+    if (all) { box(at - 17, 305, 34, 34, 17, WHITE, 1); os->touch(0, 292, SCR_W, 58, A_BAR, TOUCH_DRAG); }
+    const int n = swap_gets(give, get, amount);
+    if (amount && n) os->print(line, sizeof line, "%d %s for %d %s", amount, GOOD[give].name, n, GOOD[get].name);
+    else os->print(line, sizeof line, !cargo_count() ? "You have nothing to swap" : !S.cargo[give] ? "Choose what to give" : !all && S.cargo[give] && give != get ? swap_gets(give, get, S.cargo[give]) > 0 ? "No room for so much" : "Not enough to swap" : "Slide to swap");
+    (void)a; button(12, 352, 344, 70, line, A_DO_SWAP, true, amount && n);
+    tell(66);
+}
+static void view_jobs(void)
+{
+    char a[20];
+    const job_t now = job_now();
+    head("Jobs", A_DOCK);
+    if (now.on) {
+        text("On board", MID, 112, SMALL, SOFT, ALIGN_MIDDLE);
+        os->print(line, sizeof line, "%d %s", now.n, now.what); text(line, MID, 150, BODY, WHITE, ALIGN_MIDDLE);
+        os->print(line, sizeof line, "for %s, by day %d", WORLD[now.to].name, now.last); text(line, MID, 186, BODY, S.day > now.last ? BAD : WHITE, ALIGN_MIDDLE);
+        text(num(a, S.day > now.last ? now.pay * 2 / 5 : now.pay), MID, 236, HUGE_, GOLD, ALIGN_MIDDLE);
+        text(now.risky ? "Pirates are after it." : S.day > now.last ? "You are late. They pay less." : "One job at a time.", MID, 292, SMALL, now.risky ? BAD : SOFT, ALIGN_MIDDLE);
+        button(54, 352, 260, 66, "Give it back", A_DROP, false, true);
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        const job_t j = job_offer(i); const float Y = 66 + i * 92; const bool fits = j.on && j.n <= free_room();
+        box(12, Y, 344, 85, 20, sel == i ? tint() : WHITE, sel == i ? .38f : fits ? .12f : .06f);
+        os->print(line, sizeof line, "%d %s", j.n, j.what); text(line, 26, Y + 27, BODY, fits ? WHITE : 0x868ea0, ALIGN_LEFT); text(num(a, j.pay), 342, Y + 27, BODY, fits ? GOLD : 0x868ea0, ALIGN_RIGHT);
+        os->print(line, sizeof line, "%s, by day %d", WORLD[j.to].name, j.last); text(line, 26, Y + 60, SMALL, SOFT, ALIGN_LEFT); text(!j.on ? "Taken" : !fits ? "No room" : j.risky ? "Risky" : "", 342, Y + 60, SMALL, BAD, ALIGN_RIGHT);
+        os->touch(8, Y - 3, 352, 91, A_JOB + i, TOUCH_TAP);
+    }
+    button(12, 352, 344, 68, sel < 0 ? "Choose one" : "Take the job", A_TAKE_JOB, true, sel >= 0 && job_offer(sel).on && job_offer(sel).n <= free_room());
+}
+/* ---------- games for money. The house keeps about a twentieth ---------- */
+static const int STAKE[] = { 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+static const int REEL_PAYS[GOODS] = { 6, 8, 10, 15, 24, 52 }; // times the stake for three alike. Two alike: the stake comes back
+static int top_stake(void) { const int most = most_to_bet(S.world); int i = 9; while (i && (STAKE[i] > most || STAKE[i] > S.credits)) i--; return i; }
+static int stake_at(void) { int i = 0; while (i < 9 && STAKE[i] < B.stake) i++; const int t = top_stake(); return i > t ? t : i; }
+static void leave_game(void) { const int g = games(S.world); B.on = 0; go(g & (g - 1) ? GAMES : DOCK); }
+static void over(int won)
+{
+    B.on = 2; B.won = won; moving = true; S.credits += won; if (S.credits > MOST) S.credits = MOST;
+    if (worth() > S.best) S.best = worth();
+    keep(); hear(won > B.stake ? HEAR_WIN : won ? HEAR_COIN : HEAR_LOSE);
+}
+static void game_start(void)
+{
+    B.stake = STAKE[stake_at()];
+    if (S.credits < B.stake) return;
+    S.credits -= B.stake; keep(); // paid at once, so leaving does not help
+    B.on = 1; B.t = 0; B.won = 0; B.stopped = 0;
+    if (page == PLAY_DICE) { B.face[0] = roll(6); B.face[1] = roll(6); hear(HEAR_ROLL); }
+    if (page == PLAY_REELS) for (int i = 0; i < 3; i++) B.reel[i] = roll(GOODS);
+    if (page == PLAY_ROCKET) { const float u = (roll(100000) + 1) / 100000.f; B.top = clampf(.95f / u, 1, 50); B.x = 1; } // it gets as far as x in 95 of 100 x games
+}
+static void game_step(float dt)
+{
+    B.t += dt;
+    if (B.on != 1) return;
+    if (page == PLAY_DICE && B.t > 1.05f) { const int n = B.face[0] + B.face[1] + 2; const bool win = B.pick == 0 ? n < 7 : B.pick == 1 ? n == 7 : n > 7; over(win ? B.pick == 1 ? B.stake * 57 / 10 : B.stake * 23 / 10 : 0); }
+    if (page == PLAY_REELS) {
+        static float tick; tick -= dt;
+        if (B.stopped < 3 && tick < 0) { tick = .09f; knock(5, 1.7f, true); }
+        if (B.stopped < 3 && B.t > .8f + B.stopped * .55f) { B.stopped++; hear(HEAR_STOP); }
+        if (B.stopped == 3 && B.t > 2.1f) { const int *r = B.reel; over(r[0] == r[1] && r[1] == r[2] ? B.stake * REEL_PAYS[r[0]] : r[0] == r[1] || r[1] == r[2] || r[0] == r[2] ? B.stake : 0); }
+    }
+    if (page == PLAY_ROCKET) {
+        B.x = expf(.2f * B.t); sounds_engine(DART, 1, .5f + B.t * .12f, 1, dt);
+        if (B.x >= B.top) { B.x = B.top; B.t = 0; hear(HEAR_BOOM); B.on = 2; B.won = 0; }
+        else if (B.x >= 50) { B.t = 0; over(B.stake * 50); }
+    }
+}
+static void view_games(void)
+{
+    static const struct { const char *name, *say; int pic; } T[3] = { { "Dice", "Over or under seven", 0 }, { "Three crates", "Three alike pay well", 5 }, { "Daredevil", "Jump off before it blows", 0 } };
+    head("Games", A_DOCK);
+    int k = 0;
+    for (int i = 0; i < 3; i++) if (games(S.world) >> i & 1) {
+        const float Y = 78 + k++ * 104;
+        box(12, Y, 344, 94, 22, WHITE, .13f);
+        if (i == 1) os->picture(id++, pic[1][5], 58, Y + 47, 1); else os->stencil(id++, sign[i ? SIGN_SHIP : SIGN_DICE], 58, Y + 47, i ? 0xff9a50 : tint(), 1);
+        text(T[i].name, 104, Y + 32, BODY, WHITE, ALIGN_LEFT); text(T[i].say, 104, Y + 64, SMALL, SOFT, ALIGN_LEFT);
+        os->touch(8, Y - 4, 352, 102, A_GAME + i, TOUCH_TAP);
+    }
+    char a[20]; os->print(line, sizeof line, "You can bet up to %s.", num(a, most_to_bet(S.world))); text(line, MID, 404, SMALL, SOFT, ALIGN_MIDDLE);
+}
+static void die(float x, float y, int face, bool rolls)
+{
+    static const uint16_t PIPS[6] = { 16, 68, 84, 325, 341, 365 };
+    box(x - 42, y - 42, 84, 84, 20, rolls ? 0xd8dce6 : 0xffffff, 1);
+    for (int i = 0; i < 9; i++) { if (PIPS[face] >> i & 1) os->box(id, x - 8 + (i % 3 - 1) * 24, y - 8 + (i / 3 - 1) * 24, 16, 16, 8, DARK, 1); id++; }
+}
+static void view_play(void)
+{
+    char a[20], b[20];
+    const bool runs = B.on == 1;
+    head(page == PLAY_DICE ? "Dice" : page == PLAY_REELS ? "Three crates" : "Daredevil", A_LEAVE);
+    const char *s = ""; uint32_t c = SOFT;
+    if (B.on == 2) { if (B.won > B.stake) { os->print(line, sizeof line, "You win %s!", num(a, B.won)); s = line; c = GOOD_; } else if (B.won) s = "You get your stake back."; else { s = page == PLAY_ROCKET ? "Too late! It blew up." : "Lost."; c = BAD; } }
+    if (page == PLAY_DICE) {
+        const int j = (int)(B.t * 14); const float h = runs ? fabsf(sinf(B.t * 9)) * 34 * (1.05f - B.t) : 0;
+        die(128, 126 - h, runs ? (B.face[0] + j * 5 + 1) % 6 : B.face[0], runs); die(240, 126 - h * .7f, runs ? (B.face[1] + j * 7 + 2) % 6 : B.face[1], runs);
+        static const char *const W[3] = { "Under 7", "Seven", "Over 7" }, *const P_[3] = { "pays 2.3", "pays 5.7", "pays 2.3" };
+        for (int i = 0; i < 3; i++) { const float x = 12 + i * 117; const bool on = B.pick == i; box(x, 214, 110, 72, 18, on ? tint() : WHITE, on ? .45f : .12f); text(W[i], x + 55, 237, SMALL, WHITE, ALIGN_MIDDLE); text(P_[i], x + 55, 265, SMALL, SOFT, ALIGN_MIDDLE); if (!runs) os->touch(x - 3, 210, 117, 80, A_BET + i, TOUCH_TAP); }
+        text(s, MID, 192, SMALL, c, ALIGN_MIDDLE);
+    } else if (page == PLAY_REELS) {
+        for (int i = 0; i < 3; i++) {
+            const float x = 12 + i * 118; const bool still = !runs || i < B.stopped; const bool win = B.on == 2 && B.won > B.stake;
+            box(x, 74, 108, 112, 20, win ? GOLD : WHITE, win ? .4f : .12f);
+            os->picture(id++, pic[still ? 2 : 1][still ? B.reel[i] : (B.reel[i] + (int)(B.t * 17) + i * 2) % GOODS], x + 54, 130 + (still ? 0 : 14 * sinf(B.t * 40 + i)), still ? 1 : .6f);
+        }
+        if (*s) text(s, MID, 212, BODY, c, ALIGN_MIDDLE); else id++;
+        for (int g = 0; g < GOODS; g++) { os->picture(id++, pic[0][g], 41 + g * 57, 246, 1); os->print(line, sizeof line, "x%d", REEL_PAYS[g]); text(line, 41 + g * 57, 276, SMALL, SOFT, ALIGN_MIDDLE); }
+    } else {
+        os->print(line + 32, 24, "x %d.%02d", (int)B.x, (int)(B.x * 100) % 100);
+        if (B.on) text(line + 32, MID, 92, BIG, runs ? WHITE : c, ALIGN_MIDDLE); else { text("It pays more the longer it flies.", MID, 84, SMALL, SOFT, ALIGN_MIDDLE); text("Jump off before it blows up.", MID, 112, SMALL, SOFT, ALIGN_MIDDLE); }
+        text(s, MID, 282, SMALL, c, ALIGN_MIDDLE);
+    }
+    if (runs && page == PLAY_ROCKET) { os->print(line, sizeof line, "Jump off with %s", num(a, (int)(B.stake * B.x))); button(12, 318, 344, 104, line, A_PLAY, true, true); return; }
+    const int at = stake_at();
+    os->print(b, sizeof b, "%s", num(a, STAKE[at])); text("Stake", 24, 326, SMALL, SOFT, ALIGN_LEFT); text(b, 226, 326, BODY, GOLD, ALIGN_MIDDLE);
+    button(112, 302, 56, 48, "-", A_STAKE_LESS, false, at > 0 && !runs); button(284, 302, 72, 48, "+", A_STAKE_MORE, false, at < top_stake() && !runs);
+    button(12, 360, 344, 64, S.credits < 10 ? "You are out of money" : page == PLAY_DICE ? "Roll" : page == PLAY_REELS ? "Spin" : "Start", A_PLAY, true, !runs && S.credits >= 10);
+}
+static void draw_rocket(void)
+{
+    const float q = B.on ? clampf(logf(B.x) / 2.3f, 0, 1) : 0, x = 110 + 120 * q, y = 232 - 74 * q;
+    for (int i = 0; i < 26; i++) { const uint32_t h = (i + 1) * 2654435761u; const float sp = B.on == 1 ? 60 + 90 * B.x : 12, sx = 380 - fmodf((h & 1023) * .4f + clock_ * sp * (.5f + (h >> 10 & 255) / 255.f), 400), sy = 130 + (h >> 18) % 150; art_line(sx, sy, sx + 4 + (B.on == 1 ? 8 * B.x : 0), sy, 1.3f, 0xa8c0ff, .5f); }
+    if (B.on != 2 || B.won) { if (B.on == 2) { art_glow(x + B.t * 200, y - B.t * 60, 40, 0xffa050, clampf(1 - B.t, 0, 1)); return; } art_ship(DART, 0x3C, x + sinf(clock_ * 37) * 2 * q, y, 128, -.1f, .3f, 1.25f, B.on ? .9f + .1f * sinf(clock_ * 40) : .2f); return; }
+    for (int i = 0; i < 9; i++) { const float a = i * .7f, r = B.t * (60 + i * 12), l = clampf(1.3f - B.t, 0, 1); art_glow(x + cosf(a) * r, y + sinf(a) * r, 34 + 26 * B.t, i & 1 ? 0xff7030 : 0xffd080, l); }
+}
+static void tap_base(int act)
+{
+    if (act >= A_GIVE && act < A_GIVE + GOODS) { give = act - A_GIVE; if (get == give) get = (give + 1) % GOODS; }
+    if (act >= A_GET && act < A_GET + GOODS) get = act - A_GET;
+    if (act < A_JOB) { amount = swap_most(give, get); want = amount; moving = true; return; }
+    if (act < A_JOB + 3) { sel = sel == act - A_JOB ? -1 : act - A_JOB; moving = true; return; }
+    if (act >= A_GAME && act < A_GAME + 3) { B.on = 0; go(PLAY_DICE + act - A_GAME); return; }
+    if (act >= A_BET && act < A_BET + 3) { B.pick = act - A_BET; if (B.on == 2) B.on = 0; }
+    if (act == A_PLAY) { if (B.on == 1) { if (page == PLAY_ROCKET) { const float x = B.x; B.t = 0; over((int)(B.stake * x)); } } else game_start(); }
+    if (act == A_STAKE_LESS || act == A_STAKE_MORE) { const int i = stake_at() + (act == A_STAKE_MORE ? 1 : -1); if (i >= 0 && i <= top_stake()) B.stake = STAKE[i]; if (B.on == 2) B.on = 0; }
+    if (act == A_LEAVE) leave_game();
+    moving = true;
+}
+
 /* ---------- what happens ---------- */
 static void arrive(void)
 {
     char a[20], b[48];
+    const int rings = F.rings, missed = F.missed;
+    const job_t job = job_now(); bool late = false;
     const int found = F.found, hits = F.hits, lost = F.lost;
     const bool flew = page == FLY, raced = flew && F.kind == RACE;
     const int days = days_to(target);
@@ -448,6 +635,13 @@ static void arrive(void)
     else if (flew && F.kind == CHASE) say(GOOD_, "You got away!");
     else if (found) { S.credits += found; os->print(b, sizeof b, "Salvage: +%s", num(a, found)); say(GOOD_, b); }
     else if (flew && !hits) say(GOOD_, "A clean flight!");
+    if (rings && flew && !F.dead) { // how the docking went
+        if (missed * 5 <= rings) { const int l = 25 + trouble() * 2 + (found ? found : 0); S.credits += l - found; os->print(b, sizeof b, "Well docked! +%s", num(a, l)); say(GOOD_, b); }
+        else if (missed * 2 > rings) { if (S.hull > 20) S.hull -= 8; say(BAD, "You scraped the dock."); }
+    }
+    const int paid = job_arrive(&late);
+    if (paid) { os->print(b, sizeof b, late ? "%s, too late: +%s" : "%s delivered: +%s", job.what, num(a, paid)); say(late ? BAD : GOLD, b); hear(HEAR_WIN); } else if (flew) hear(HEAR_DOCKED);
+    if (S.credits > MOST) S.credits = MOST;
     memset(&F, 0, sizeof F); memset(&E, 0, sizeof E);
     if (out_of_time()) { S.flags |= LOST; go(OVER); } else go(DOCK);
     if (worth() > S.best) S.best = worth();
@@ -473,7 +667,7 @@ static bool start(const void *was, size_t n)
     for (int s = 0; s < GOOD_SIZES; s++) for (int g = 0; g < GOODS; g++) { const int k = GOOD_W[s] * GOOD_W[s]; pic[s][g] = os->add_picture(GOOD_W[s], GOOD_W[s], (const uint16_t *)p, p + k * 2); p += k * 3; }
     for (int i = 0; i < SIGNS; i++) sign[i] = os->add_picture(SIGN[i].w, SIGN[i].w, 0, art + SIGN[i].at);
     if (!game_load(was, n)) memset(&S, 0, sizeof S);
-    page = TITLE; ball.world = -1;
+    page = TITLE; ball.world = -1; sounds_start(os->knock);
     return HUGE_ >= 0 && sign[SIGNS - 1] >= 0;
 }
 static void show(void) { moving = true; art_all(); }
@@ -486,7 +680,8 @@ static bool back(void)
     case DEST: go(MAP); return true;
     case SHIPYARD: go(YARD); return true;
     case STARS: go(MAP); return true;
-    case MARKET: case YARD: case MAP: case BANK: go(DOCK); return true;
+    case MARKET: case YARD: case MAP: case BANK: case SWAP: case JOBS: case GAMES: go(DOCK); return true;
+    case PLAY_DICE: case PLAY_REELS: case PLAY_ROCKET: leave_game(); return true;
     default: keep(); go(TITLE); return false;
     }
 }
@@ -500,11 +695,15 @@ static void place_ball(float dt)
     case OVER: y = 118; r = 78; break;
     default: break;
     }
+    if (page >= SWAP) { ball.world = -1; return; }
+    if (is_base(w)) { if (page != TITLE) { ball.world = -1; return; } w = OCHRE; }
     if (WORLD[w].rings) r *= .78f;
     if (ball.world != w) { ball.world = w; ball.x = x; ball.y = y; ball.r = r * .55f; ball.turn = w * .13f; }
     const float k = clampf(dt * 7, 0, 1);
     ball.x += (x - ball.x) * k; ball.y += (y - ball.y) * k; ball.r += (r - ball.r) * k; ball.turn += dt * .011f;
 }
+static float still;
+static void base_look(int w) { art_look = (WORLD[w].seed & 0xFFFFFF) | (uint32_t)w << 24; still = floorf(clock_ * 8) / 8; art_spin = still * .25f; } // it takes long to draw, so eight times a second have to do
 static bool step(float dt, double ms)
 {
     if (dt > .05f) dt = .05f;
@@ -517,28 +716,37 @@ static bool step(float dt, double ms)
     static float bits = 16; // as many as the board can do without the picture starting to jerk
     bits = clampf(bits + (dt > .03f ? -2 : 1), page == WARP ? 4 : 2, page == WARP ? 24 : page == FLY || page == EVENT ? 8 : 24);
     worlds_grow((int)bits, page == DEST || page == MEET || page == FLY || page == EVENT || page == WARP ? target : S.world);
+    if (page == FLY || page == WARP || page == EVENT || page == MEET || (page >= PLAY_DICE && B.on == 1)) { if ((sound_in -= dt) < 0) { sound_in = 1; os->sound_soon(); } }
+    if (page == WARP) sounds_engine(S.ship, 3, .5f + age * .5f, 1.1f, dt); else if (page == EVENT || page == MEET) sounds_engine(S.ship, part(ENGINE), .25f, .55f, dt);
+    if (page >= PLAY_DICE && B.on) game_step(dt);
     if (page == WARP && age > 3.6f) { warped(); return true; }
     if (page == FLY) {
         float tx, ty;
         os->tilt(&tx, &ty);
-        for (int i = 0; i < 2; i++) { const typeof(F.heard) h = F.heard; flight_step(dt / 2, tx, ty); if (i) { F.heard.hit |= h.hit; F.heard.catch_ |= h.catch_; F.heard.boom |= h.boom; F.heard.shot |= h.shot; F.heard.gate |= h.gate; } }
-        if ((sound_in -= dt) < 0) { sound_in = 1; os->sound_soon(); }
-        if (F.heard.boom) { knock(20, .5f, false); knock(16, .7f, true); } else if (F.heard.hit) knock(17, .75f, false);
-        if (F.heard.catch_) knock(6, 2.5f, true);
-        if (F.heard.shot) knock(2.2f, 2, false);
-        if (F.heard.gate) knock(7, 1.4f, true);
+        for (int i = 0; i < 2; i++) { const typeof(F.heard) h = F.heard; flight_step(dt / 2, tx, ty); if (i) { F.heard.hit |= h.hit; F.heard.catch_ |= h.catch_; F.heard.boom |= h.boom; F.heard.shot |= h.shot; F.heard.gate |= h.gate; F.heard.ring |= h.ring; F.heard.miss |= h.miss; F.heard.pass |= h.pass; F.heard.theirs |= h.theirs; } }
+        if (F.heard.boom) hear(HEAR_BOOM); else if (F.heard.hit) hear(HEAR_HIT); else if (F.heard.pass) hear(HEAR_PASS);
+        if (F.heard.catch_) hear(HEAR_CATCH);
+        if (F.heard.gate) hear(HEAR_GATE);
+        if (F.heard.ring) hear(HEAR_RING);
+        if (F.heard.miss) hear(HEAR_MISS);
+        if (F.heard.shot) hear(HEAR_SHOT);
+        if (F.heard.theirs) hear(HEAR_THEIRS);
+        if (!F.dead) sounds_engine(S.ship, part(ENGINE), flight_power(), 1, dt);
+        sounds_wind(F.wind, dt);
+        static float beep; // the hull will not take much more
+        if ((beep -= dt) < 0 && S.hull < 25 && !F.dead) { beep = 1.6f; hear(HEAR_ALARM); }
         if (F.event_at && F.t > F.event_at && !F.dead) { F.event_at = 0; event_new(); go(EVENT); return true; }
         if (F.over) { S.flags |= SEEN_FLY; arrive(); }
         return true;
     }
     if (moving) { moving = false; return true; }
-    return page != MARKET && page != DEAL && page != BANK ? true : told || age < .3f;
+    return page != MARKET && page != DEAL && page != BANK && page != SWAP && page != JOBS && page != GAMES && ((page != PLAY_DICE && page != PLAY_REELS) || B.on == 1) ? true : told || age < .3f;
 }
 static void view(void)
 {
     id = 0;
     os->canvas(id++, 0, 0, 0, SCR_W, SCR_H);
-    static void (*const V[])(void) = { view_title, view_intro, view_dock, view_market, view_deal, view_yard, view_map, view_dest, view_meet, view_fly, view_bank, view_over, view_shipyard, view_event, view_stars, view_warp };
+    static void (*const V[])(void) = { view_title, view_intro, view_dock, view_market, view_deal, view_yard, view_map, view_dest, view_meet, view_fly, view_bank, view_over, view_shipyard, view_event, view_stars, view_warp, view_swap, view_jobs, view_games, view_play, view_play, view_play };
     V[page]();
 }
 static int changed(int tag, rect_t *out)
@@ -550,13 +758,14 @@ static int changed(int tag, rect_t *out)
     art_clear();
     switch (page) {
     case TITLE: art_ball(ball.world, ball.x, ball.y, ball.r, ball.turn, -.62f, -.38f, true); art_ship(S.ship, S.parts, 262 + 6 * sinf(clock_ * .7f), 172 + 5 * sinf(clock_), 118, -.16f + .05f * sinf(clock_ * .8f), .32f, -.62f, .8f + .1f * sinf(clock_ * 31)); break;
-    case DOCK: case DEST: case OVER: art_ball(ball.world, ball.x, ball.y, ball.r, ball.turn, -.62f, -.38f, true); break;
+    case DOCK: case DEST: case OVER: if (is_base(w)) { const bool far = page == DEST; base_look(w); art_ship(BASE_SHIP, 0, MID, far ? 92 : 132, far ? 122 : 186, .22f, .42f + .05f * sinf(still * .3f), .62f, 0); break; } art_ball(ball.world, ball.x, ball.y, ball.r, ball.turn, -.62f, -.38f, true); break;
     case INTRO: art_ship(SPARROW, 0, MID, 138, 176, .1f * sinf(clock_ * .9f), .36f, clock_ * .7f, .7f); break;
     case YARD: art_ship(S.ship, S.parts, MID, 108, 138, 0, .4f, clock_ * .7f, 0); break;
     case SHIPYARD: art_ship(look_at, look_at == S.ship ? S.parts : 0, MID, 126, 150, 0, .38f, clock_ * .7f, .5f); break;
     case EVENT: draw_event(); break;
     case MEET: art_look = P.look; art_ship(foe == PATROL ? PATROL_SHIP : RAIDER, 0, MID + 8 * sinf(clock_ * 1.1f), 122 + 6 * sinf(clock_ * 1.7f), 190, .14f * sinf(clock_ * 1.1f), -.25f, 2.75f + .12f * sinf(clock_ * .8f), .9f); break;
-    case MAP: for (int i = 0; i < worlds; i++) art_ball(i, WORLD[i].x, WORLD[i].y, WORLD[i].r * (WORLD[i].rings ? .8f : 1), .1f * i + clock_ * .012f, -.62f, -.38f, true); break;
+    case MAP: for (int i = 0; i < worlds; i++) art_ball(i, WORLD[i].x, WORLD[i].y, WORLD[i].r * (WORLD[i].rings ? .8f : 1), .1f * i + clock_ * .012f, -.62f, -.38f, true); if (places > worlds) { base_look(worlds); art_ship(BASE_SHIP, 0, WORLD[worlds].x, WORLD[worlds].y, 52, .22f, .42f, .62f, 0); } break;
+    case PLAY_ROCKET: draw_rocket(); break;
     case STARS: draw_stars(); break;
     case WARP: draw_warp(); art_all(); break;
     case FLY: flight_draw(); art_all(); break;
@@ -576,26 +785,34 @@ static void deal_now(void)
     knock(9, n > 0 ? 1.1f : 2.2f, n < 0);
     keep(); go(MARKET);
 }
+static void next_ship(int by) { do look_at = (look_at + by) % SHIPS; while (look_at != S.ship && !sells_ship(S.world, look_at)); }
 static void set_amount(int n) { const int lo = -S.cargo[chosen], hi = most_to_buy(chosen); n = n < lo ? lo : n > hi ? hi : n; if (n != amount) knock(1.6f, 2.4f, true); amount = n; want = n; moving = true; }
 static void tap(int act)
 {
     if (act != A_STEER) knock(3, 1.9f, true);
+    if (act >= A_GIVE) { tap_base(act); return; }
     if (act >= A_STAR) { pickx = (act - A_STAR) % 5 - 2; picky = (act - A_STAR) / 5 - 2; return; }
     if (act >= A_PART) { sel = sel == act - A_PART ? -1 : act - A_PART; return; }
     if (act >= A_WORLD) { target = act - A_WORLD; go(DEST); return; }
     if (act >= A_GOOD) { chosen = act - A_GOOD; amount = 0; want = 0; toast_left = 0; go(DEAL); return; }
     switch (act) {
     case A_INTRO: go(INTRO); break;
-    case A_NEW: { app_time_t t; os->now(&t); game_new((uint8_t)(clock_ * 60 + t.min * 7 + t.hour)); toast_left = 0; traded = false; worlds_new(); keep(); go(DOCK); break; }
+    case A_NEW: { app_time_t t; os->now(&t); game_new((uint8_t)(clock_ * 60 + t.min * 7 + t.hour)); toast_left = 0; traded = false; worlds_new(); B.on = 0; keep(); go(DOCK); break; }
     case A_GO_ON: case A_DOCK: go(S.flags & LOST ? OVER : DOCK); break;
     case A_MARKET: go(MARKET); break;
     case A_YARD: sel = -1; go(YARD); break;
     case A_MAP: go(MAP); break;
     case A_STARS: pickx = picky = 0; go(STARS); break;
-    case A_JUMP: prize = jump(S.sx + pickx, S.sy + picky); target = S.world; worlds_new(); keep(); knock(18, .6f, false); go(WARP); break;
-    case A_SHIPS: look_at = S.ship; if (look_at == SPARROW) look_at = DART; go(SHIPYARD); break;
-    case A_NEXT: look_at = (look_at + 1) % SHIPS; break;
-    case A_LAST: look_at = (look_at + SHIPS - 1) % SHIPS; break;
+    case A_SWAP: give = -1; for (int g = 0; g < GOODS; g++) if (S.cargo[g] && (give < 0 || S.cargo[g] * swap_value(g) > S.cargo[give] * swap_value(give))) give = g; if (give < 0) give = 0; get = (give + 1) % GOODS; for (int g = 0; g < GOODS; g++) if (swap_most(give, g) * swap_value(give) > swap_most(give, get) * swap_value(give)) get = g; amount = swap_most(give, get); want = amount; go(SWAP); break;
+    case A_DO_SWAP: if (amount) { char a[48]; os->print(a, sizeof a, "%d %s on board", swap_gets(give, get, amount), GOOD[get].name); swap(give, get, amount); traded = true; say(GOOD_, a); knock(9, 1.1f, false); keep(); amount = 0; want = 0; } break;
+    case A_JOBS: sel = -1; go(JOBS); break;
+    case A_TAKE_JOB: if (sel >= 0 && job_take(sel)) { knock(14, .9f, false); traded = true; keep(); } break;
+    case A_DROP: job_drop(); sel = -1; knock(12, .6f, false); keep(); break;
+    case A_GAMES: { const int g = games(S.world); B.on = 0; go(g == DICE ? PLAY_DICE : g == REELS ? PLAY_REELS : g == ROCKET ? PLAY_ROCKET : GAMES); break; }
+    case A_JUMP: hear(HEAR_JUMP); prize = jump(S.sx + pickx, S.sy + picky); target = S.world; worlds_new(); keep(); go(WARP); break;
+    case A_SHIPS: look_at = S.ship; next_ship(1); go(SHIPYARD); break;
+    case A_NEXT: next_ship(1); break;
+    case A_LAST: next_ship(SHIPS - 1); break;
     case A_TAKE: if (buy_ship(look_at)) { knock(18, 1.2f, true); sel = -1; keep(); go(YARD); } break;
     case A_YES: if (E.what == RACER) { const int c = E.cost, f = F.found; flight_start(RACE, target, 0, luck); F.found = f; E.cost = c; go(FLY); } else event_yes(); break;
     case A_NO: if (E.ends) { page = FLY; F.over = true; arrive(); } else if (E.fight) { const int f = F.found; foe = PIRATES; pirate_make(luck); flight_start(FIGHT, target, RAIDER, luck); F.found = f; go(FLY); } else { flight_resume(); go(FLY); } break;
@@ -617,6 +834,7 @@ static void tap(int act)
 }
 static void drag(int act, float dx, float dy, bool end)
 {
+    if (act == A_BAR) { if (!end && page == SWAP) { const int all = swap_most(give, get); want = clampf(want + dx * clampf(all / 280.f, .03f, 2), 0, all); const int n = (int)floorf(want + .5f); if (n != amount) knock(1.6f, 2.4f, true); amount = n; moving = true; } return; }
     if (act == A_STEER) { if (!end && page == FLY) flight_steer(dx, dy); return; }
     if ((act != A_LESS && act != A_MORE) || page != DEAL || end) return;
     const int n = S.cargo[chosen], all = n + most_to_buy(chosen);
@@ -624,7 +842,9 @@ static void drag(int act, float dx, float dy, bool end)
     const float w = want; set_amount((int)floorf(want + .5f)); want = w;
 }
 #ifdef TESTS
-void test_page(int p, int a) { if (p == EVENT) { F.tint[0] = 0x6fdc8c; F.tint[1] = 0xb070ff; F.sky = a; target = 1; do event_new(); while (E.what != a); } if (p == SHIPYARD) look_at = a; if (p == MEET) { foe = PIRATES; target = 1; pirate_make(a); } if (p == FLY) { target = 1; flight_start(TRIP, 1, 0, 1); F.nplan = 2; F.plan[0] = F.plan[1] = a; F.last = 14; F.event_at = 0; } if (p == WARP) { target = S.world; prize = a; } go(p); }
+int test_which(void) { return page; }
+void test_page(int p, int a) { if (p == EVENT) { F.tint[0] = 0x6fdc8c; F.tint[1] = 0xb070ff; F.sky = a; target = 1; do event_new(); while (E.what != a); } if (p >= SWAP) { if (places == worlds) { S.sx = S.sy = 0; arrive_at_star(); worlds_new(); } S.world = worlds; sel = -1; B.on = 0; if (p == SWAP) { give = a % GOODS; get = (give + 1 + a / 6 % 5) % GOODS; amount = swap_most(give, get); } } if (p == SHIPYARD) { look_at = a; if (a != S.ship && !sells_ship(S.world, a)) look_at = S.ship; } if (p == MEET) { foe = PIRATES; target = 1; pirate_make(a); } if (p == FLY && a == DOCKING) { if (places == worlds) { S.sx = S.sy = 0; arrive_at_star(); worlds_new(); } S.world = 0; target = worlds; flight_start(TRIP, target, 0, 1); F.event_at = 0; }
+    else if (p == FLY) { target = 1; flight_start(TRIP, 1, 0, 1); F.nplan = 2; F.plan[0] = F.plan[1] = a; F.last = 14; F.event_at = 0; } if (p == WARP) { target = S.world; prize = a; } go(p); }
 void test_star(int x, int y) { prize = 0; S.sx = x; S.sy = y; arrive_at_star(); if (S.world >= worlds) S.world = 0; worlds_new(); }
 #endif
 const app_t *app_entry(const os_t *o)

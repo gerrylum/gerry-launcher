@@ -1,12 +1,12 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Star Freight</title>
-<meta name="claude:search" content="Playable space trading game on a small 368 by 448 touch screen, shown in a watch-like black housing. The player buys goods where they are cheap, flies a small freighter between eight planets past asteroids and pirates, sells where goods are wanted, upgrades the ship and pays off a loan in 60 days. Also known as a space trader, like Elite, Taipan or Dope Wars.">
+<meta name="claude:search" content="Playable space trading game on a small 368 by 448 touch screen, shown in a watch-like black housing. The player buys goods where they are cheap, flies a small freighter between planets and starbases past asteroids and pirates, sells where goods are wanted, upgrades the ship, takes delivery jobs, gambles and pays off a loan in 60 days. Also known as a space trader, like Elite, Taipan or Dope Wars.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&display=swap">
 <style>
 *{box-sizing:border-box;min-width:0}
 body{margin:0;min-height:100vh;color-scheme:dark;background:#3a1710 radial-gradient(120vmax 90vmax at 88% -10%,#e9803c 0,#b04a22 26%,#6a2716 52%,#3a1710 78%) fixed;color:#fff3e4;font:500 17px/1.5 "Chakra Petch",system-ui,sans-serif;overflow-x:clip}
-main{max-width:1000px;margin:auto;padding:28px 16px 40px;display:grid;grid-template-columns:minmax(0,408px) minmax(0,1fr);gap:24px 56px;align-items:center;min-height:100vh}
+main{max-width:1000px;margin:auto;padding:28px 16px 40px;display:grid;grid-template-columns:minmax(0,408px) minmax(0,1fr);gap:24px 56px;align-items:start;min-height:100vh}
 #body{background:#08090c;border-radius:62px;padding:20px;box-shadow:0 0 0 2px #4a4038,0 26px 60px #1c0905a0}
 canvas{display:block;width:100%;aspect-ratio:368/448;border-radius:44px;background:#000;touch-action:none;cursor:pointer;outline-offset:6px}
 :focus-visible{outline:3px solid #ffd36a;outline-offset:3px}
@@ -22,7 +22,8 @@ small{display:block;font-size:15px;opacity:.85}
 <p id="note" role="status">Loading the game.</p>
 <dl><div><dt>Trade</dt><dd>Green arrow down: cheap here. Red arrow up: dear here. Slide to choose how much.</dd></div>
 <div><dt>Fly</dt><dd>Drag anywhere on the screen, or use the arrow keys. On the board you can also tilt it. Dodge rocks, catch green canisters. Every trip is made up fresh, and you may meet someone on the way.</dd></div>
-<div><dt>Ship</dt><dd>Tap Ship for a bigger hold, engine, shield or guns. Tap Other ships there to trade yours in.</dd></div>
+<div><dt>Ship</dt><dd>Tap Ship for a bigger hold, engine, shield or guns. Tap Other ships there to trade yours in. Many places sell only some of this, or nothing at all. A part that is missing tells you where to go.</dd></div>
+<div><dt>Starbases</dt><dd>Fly through the green rings to dock. There is no market: swap goods for goods, take delivery jobs, or play for money. Some worlds have games too.</dd></div>
 <div><dt>Pirates</dt><dd>Your guns fire by themselves. Line the ship up with the pirate to hit it.</dd></div>
 <div><dt>Stars</dt><dd>Tap Travel, then Stars, to jump to another sun with worlds of its own. The further out, the better the prices and the worse the pirates.</dd></div>
 <div><dt>Goal</dt><dd>Pay off 20,000 before day 60 is over. Then see how rich you can get.</dd></div></dl>

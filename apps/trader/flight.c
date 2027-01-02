@@ -10,8 +10,9 @@
 #define TALL 1.95f
 flight_t F;
 pirate_t P;
-const char *const STRETCH[STRETCHES] = { "Open space", "Rock walls", "Lost cargo", "Speed gates", "Comet shower", "Solar storm", "Old minefield", "Giants", "Laser nets" };
-enum { STONE, COMET, MINE, GATE, NET };
+const char *const STRETCH[STRETCHES + 1] = { "Open space", "Rock walls", "Lost cargo", "Speed gates", "Comet shower", "Solar storm", "Old minefield", "Giants", "Laser nets", "Follow the rings in" };
+enum { STONE, COMET, MINE, GATE, NET, RING };
+#define DOCK_TIME 8.5f // before the end, when it goes to a starbase
 typedef struct { float x, y, z, size, turn, spin, vx, vy; uint8_t what, kind; bool used; } obj_t;
 typedef struct { float x, y, z; bool used; } can_t;
 typedef struct { float x, y, z, vx, vy, vz, life; bool mine; } bolt_t;
@@ -54,7 +55,9 @@ static void plan(void) // three to five different parts, harder ones more often 
         had |= 1u << k; F.plan[i] = k;
         sum += len[i] = .8f + rnd() * .5f;
     }
-    F.last = F.kind == CHASE ? 11 + rnd() * 2 : 3.3f * sum + 2 + rnd();
+    const bool docks = F.kind == TRIP && is_base(F.to);
+    if (docks) F.plan[F.nplan++] = DOCKING;
+    F.last = F.kind == CHASE ? 11 + rnd() * 2 : 3.3f * sum + 2 + rnd() + (docks ? DOCK_TIME - 2 : 0);
 }
 void flight_start(int kind, int to, int foe, uint32_t luck)
 {
@@ -73,7 +76,7 @@ void flight_start(int kind, int to, int foe, uint32_t luck)
     x = vx = vy = px = camx = camy = shake = flash = boost = rush = wayx = windx = windy = goal_in = goalx = 0; y = py = wayy = goaly = .6f;
     next_rock = .6f; next_can = 1.4f; next_thing = .5f; next_shot = .5f; foe_shot = 2; safe = 0; burst_left = chain = 0;
     foex = 0; foey = -.5f; foez = 40; rested = false;
-    if (kind == TRIP && rnd() < .55f) F.event_at = F.last * (.3f + rnd() * .35f);
+    if (kind == TRIP && rnd() < .55f) F.event_at = (is_base(to) ? F.last - DOCK_TIME + 2 : F.last) * (.3f + rnd() * .35f);
 }
 void flight_resume(void) { rested = false; safe = 1; px = x; py = y; }
 void flight_steer(float dx, float dy) { px = clampf(px + dx * .0155f, -WIDE, WIDE); py = clampf(py + dy * .0155f, -TALL, TALL); }
@@ -114,9 +117,10 @@ static void comes(float dt, float speed)
     // the open way wanders about, never faster than any ship can follow
     goal_in -= dt;
     if (goal_in < 0) { goal_in = .8f + rnd() * 1.2f; goalx = (rnd() - .5f) * 2.9f; goaly = (rnd() - .5f) * 3.1f; }
-    const float gx = goalx - wayx, gy = goaly - wayy, gd = hypotf(gx, gy), go = 1.25f * dt;
+    const float gx = goalx - wayx, gy = goaly - wayy, gd = hypotf(gx, gy), go = (F.plan[F.part] == DOCKING ? 1.8f : 1.25f) * dt;
     if (gd > go) { wayx += gx / gd * go; wayy += gy / gd * go; }
-    const float each = F.last / F.nplan; // the part that things belong to when they arrive
+    const bool docks = F.plan[F.nplan - 1] == DOCKING;
+    const float each = docks ? (F.last - DOCK_TIME) / (F.nplan - 1) : F.last / F.nplan; // the part that things belong to when they arrive
     const int was = F.part;
     F.part = (int)clampf(F.t / each, 0, F.nplan - 1);
     if (F.part != was) { F.part_since = F.t; next_thing = .2f; }
@@ -129,7 +133,7 @@ static void comes(float dt, float speed)
         const bool aimed = rnd() < .3f;
         stone_at(aimed ? x + rnd() * .6f - .3f : (rnd() - .5f) * 5.2f, aimed ? y + rnd() * .6f - .3f : (rnd() - .5f) * 5.6f, .42f + rnd() * rnd() * .75f);
     }
-    if (next_can < 0) { next_can = (k == TRAIL ? .34f : 1.5f + rnd()) * pace; const float off = k == TRAIL ? 0 : 1.2f; new_can(wayx + (rnd() - .5f) * off, wayy + (rnd() - .5f) * off); }
+    if (next_can < 0 && k != DOCKING) { next_can = (k == TRAIL ? .34f : 1.5f + rnd()) * pace; const float off = k == TRAIL ? 0 : 1.2f; new_can(wayx + (rnd() - .5f) * off, wayy + (rnd() - .5f) * off); }
     if (next_thing >= 0) return;
     switch (k) {
     case WALLS: // a whole layer of rocks with a hole, round or in a row
@@ -137,6 +141,7 @@ static void comes(float dt, float speed)
         if (rnd() < .5f) for (int i = 0; i < 9; i++) { const float a = (i + rnd() * .4f) * .698f, r = 1.45f + rnd() * .5f; stone_at(wayx + cosf(a) * r, wayy + sinf(a) * r, .55f + rnd() * .3f); }
         else { const bool up = rnd() < .5f; for (int i = -3; i < 4; i++) for (int s = -1; s < 2; s += 2) { const float u = i * .85f, v = s * (1.25f + rnd() * .3f); if (up) stone_at(wayx + v, wayy + u, .6f); else stone_at(wayx + u, wayy + v, .6f); } }
         break;
+    case DOCKING: next_thing = .52f * pace; if (new_obj(RING, clampf(wayx, -1.3f, 1.3f), clampf(wayy, -1.5f, 1.5f), .6f)) F.rings++; break;
     case GATES: next_thing = .95f * pace; new_obj(GATE, clampf(wayx, -1.3f, 1.3f), clampf(wayy, -1.5f, 1.5f), .95f); break;
     case COMETS: { // they cross from one side and are where they should be when they arrive
         next_thing = (.42f - .12f * hard) * pace;
@@ -159,9 +164,11 @@ static void meets_ship(obj_t *o)
     case GATE:
         if (d < o->size && !F.dead) { chain++; F.found += (4 + trouble() / 5) * (chain < 5 ? chain : 5); F.heard.gate = true; rush = 1; burst(o->x, o->y, SHIP_Z, 7, 0x60c8ff, .5f); } else chain = 0;
         break;
+    case RING: if (d < o->size) { F.heard.ring = true; burst(o->x, o->y, SHIP_Z, 5, 0x60ffa0, .4f); } else { F.missed++; F.heard.miss = true; } break;
     case NET: if (off_line(o) < .12f + wide * .8f) struck(15); break;
     case MINE: if (d < o->size + wide + .12f) { struck(20); burst(o->x, o->y, SHIP_Z, 8, 0xff5030, .8f); o->used = false; } break;
-    default: if (d < o->size * .8f + wide) struck(9 + (int)(clampf(o->size, 0, 1.2f) * 12));
+    default: if (d < o->size + wide + .7f) F.heard.pass = true;
+        if (d < o->size * .8f + wide) struck(9 + (int)(clampf(o->size, 0, 1.2f) * 12));
     }
 }
 void flight_step(float dt, float tx, float ty)
@@ -173,7 +180,7 @@ void flight_step(float dt, float tx, float ty)
     const float ease = clampf(F.t / 1.2f, 0, 1), left = F.last - F.t;
     rush -= dt * 1.5f;
     const float speed = (F.kind == CHASE ? 24 : F.kind == RACE ? 23 : 17) * (.35f + .65f * ease) * (1 + .25f * clampf(rush, 0, 1)) * (F.kind != FIGHT && left < 1.5f && !F.dead ? clampf(left / 1.5f, .25f, 1) : 1);
-    boost = speed;
+    boost = speed; F.wind = fabsf(windx) + fabsf(windy);
     // steering
     const float wx = clampf(px + (tx - restx) * 3.4f + windx * .7f, -WIDE, WIDE), wy = clampf(py + (ty - resty) * 3.4f + windy * .7f, -TALL, TALL), k = clampf(dt * 11 * SHIP[S.ship].agile / 100, 0, 1);
     const float ox = x, oy = y;
@@ -192,7 +199,7 @@ void flight_step(float dt, float tx, float ty)
         r->x += r->vx * dt; r->y += r->vy * dt;
         if (r->what == MINE && r->z < 16 && r->z > SHIP_Z) { const float d = hypotf(x - r->x, y - r->y); if (d > .1f && d < 1.5f) { r->x += (x - r->x) / d * dt * .28f; r->y += (y - r->y) / d * dt * .28f; } } // it creeps closer
         if (oz > SHIP_Z && r->z <= SHIP_Z + .01f) meets_ship(r);
-        if (r->z < (r->what == GATE || r->what == NET ? 1.2f : 2.1f)) r->used = false; // closer than this it would only be a blur
+        if (r->z < (r->what == GATE || r->what == RING || r->what == NET ? 1.2f : 2.1f)) r->used = false; // closer than this it would only be a blur
     }
     for (int i = 0; i < LEN(can); i++) {
         can_t *c = &can[i];
@@ -216,6 +223,7 @@ void flight_step(float dt, float tx, float ty)
             F.heard.shot = true;
         }
         if (foe_shot < 0 && foez < 18) {
+            F.heard.theirs = true;
             const float slow = (1.15f - clampf(trouble(), 0, 70) * .008f) * (P.guns == 1 ? 1.25f : 1), ax = x + vx * .3f, ay = y + vy * .3f;
             if (P.guns == 2) { if (burst_left <= 0) burst_left = 3; foe_shot = --burst_left ? .17f : slow * 1.7f; } else foe_shot = slow;
             if (P.guns == 1) { shoot(false, foex, foey, foez - 1, ax - .55f, ay, SHIP_Z, 23); shoot(false, foex, foey, foez - 1, ax + .55f, ay, SHIP_Z, 23); } else shoot(false, foex, foey, foez - 1, ax, ay, SHIP_Z, 23);
@@ -234,7 +242,7 @@ void flight_step(float dt, float tx, float ty)
             }
         } else if (oz > SHIP_Z && b->z <= SHIP_Z && hypotf(b->x - x, b->y - y) < .46f) { b->life = 0; struck(11); }
     }
-    if (F.kind == CHASE && !F.dead) { foe_shot -= dt; if (foe_shot < 0 && left > 1.5f) { foe_shot = .8f; shoot(false, x + (rnd() - .5f) * 1.6f, y + .6f, .8f, x + (rnd() - .5f) * 2.4f, y + (rnd() - .5f) * 2, 20, 40); } } // it shoots past from behind
+    if (F.kind == CHASE && !F.dead) { foe_shot -= dt; if (foe_shot < 0 && left > 1.5f) { foe_shot = .8f; F.heard.theirs = true; shoot(false, x + (rnd() - .5f) * 1.6f, y + .6f, .8f, x + (rnd() - .5f) * 2.4f, y + (rnd() - .5f) * 2, 20, 40); } } // it shoots past from behind
     for (int i = 0; i < LEN(spark); i++) if (spark[i].life > 0) { spark[i].x += spark[i].vx * dt; spark[i].y += spark[i].vy * dt; spark[i].life -= dt; }
     if (F.t >= F.last) F.over = true;
 }
@@ -262,7 +270,8 @@ void flight_draw(void)
     }
     if (F.kind != FIGHT) { // the world ahead comes closer
         const float q = clampf(F.t / F.last, 0, 1), r = 5 + 22 * q * q + (left < 2 && !F.dead ? 60 * (1 - left / 2) * (1 - left / 2) : 0);
-        art_ball(F.to, CX - camx * 9, 150 - camy * 9, r, F.t * .01f, -.6f, -.35f, true);
+        if (is_base(F.to)) { const float s = 12 + 70 * q * q + (left < 3 && !F.dead ? 150 * (1 - left / 3) * (1 - left / 3) : 0); art_glow(CX - camx * 9, 150 - camy * 9, s * .8f, WORLD[F.to].tint, .35f); art_base(F.to, CX - camx * 9, 150 - camy * 9, s); }
+        else art_ball(F.to, CX - camx * 9, 150 - camy * 9, r, F.t * .01f, -.6f, -.35f, true);
     }
     // from far to near
     bool drawn[LEN(obj)] = { 0 }, ship = F.dead;
@@ -289,6 +298,7 @@ void flight_draw(void)
         const float near = clampf(1.25f - r->z / 42, .12f, 1);
         switch (r->what) {
         case GATE: for (int i = 0; i < 12; i++) { const float a = i * .5236f + r->turn, w = k * r->size * 1.1f; art_line(sx + w * cosf(a), sy + w * sinf(a), sx + w * cosf(a + .42f), sy + w * sinf(a + .42f), clampf(k * .07f, 1.5f, 9), i & 1 ? 0x50a8ff : 0xa0e8ff, near); } break;
+        case RING: for (int i = 0; i < 8; i++) { const float a = i * .7854f + .39f, w = k * r->size * 1.15f; art_line(sx + w * cosf(a), sy + w * sinf(a), sx + w * cosf(a + .7854f), sy + w * sinf(a + .7854f), clampf(k * .05f, 1.5f, 7), i & 1 ? 0x30e080 : 0xa0ffc8, near); } break;
         case NET: {
             const float c = cosf(r->turn) * k * r->size, d = sinf(r->turn) * k * r->size, w = clampf(k * .09f, 1.5f, 12);
             art_line(sx - c, sy - d, sx, sy, w * 1.8f, 0xff2038, .8f * near); art_line(sx + c, sy + d, sx, sy, w * 1.8f, 0xff2038, .8f * near);
@@ -301,3 +311,4 @@ void flight_draw(void)
     }
     for (int i = 0; i < LEN(spark); i++) if (spark[i].life > 0 && at(spark[i].x, spark[i].y, spark[i].z, &sx, &sy, &k)) { const float l = spark[i].life / spark[i].all; art_glow(sx, sy, k * spark[i].r * (1.3f - l * .6f), spark[i].rgb, l * 1.2f); }
 }
+float flight_power(void) { return boost / 17; }

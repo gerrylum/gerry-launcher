@@ -13,7 +13,7 @@ APP_FILE(trader_bin, "trader.bin");
 #endif
 const uint8_t *art = trader_bin;
 
-enum { BALL, ROCK, GLOW, LINE, VESSEL };
+enum { BALL, ROCK, GLOW, LINE, VESSEL, FAR_BASE };
 typedef struct { uint8_t what, a, moves; rect_t b; uint32_t rgb; float x, y, r, s, t, u; } thing_t;
 #define THINGS 200
 static APP_SLOW thing_t list[THINGS];
@@ -27,15 +27,21 @@ static uint32_t sky_key = 1;
 static uint16_t *paint_; static uint16_t *depth;  // the ship at twice the size
 static uint8_t *done;                      // and at its own: two bytes of colour, one of cover
 static struct { int w, h, x, y; } ship;
+#define BASE_W 128                         // a starbase seen from a ship, kept as a picture, because only one ship can be drawn at a time
+#define BASE_H 104
+static uint8_t *base;
+static struct { uint32_t key; int w, h; } base_is;
 static uint8_t ASIN[1025];                 // -1 to 1 -> -90 to 90 degrees, 0 to 255
 static uint8_t ROOT[513];                  // square root, 0 to 255
 static float OVER_[256];                   // 255 over that: a division is a call
 static APP_FAST const uint8_t BAY[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
+static void had_none(void);
 bool art_memory(void *mem, size_t n)
 {
     sky = 0;
     sky_key = 1;
+    base_is.key = 0; had_none();
     if (!mem) { worlds_memory(0); return false; }
     if (!ROOT[512]) {
         for (int i = 0; i <= 1024; i++) ASIN[i] = (uint8_t)(asinf(i / 512.f - 1) / 3.14159265f * 255 + 127.5f);
@@ -47,6 +53,7 @@ bool art_memory(void *mem, size_t n)
     paint_ = (uint16_t *)p; p += SHIP_W * SHIP_H * 8;
     depth = (uint16_t *)p; p += SHIP_W * SHIP_H * 8;
     done = p; p += SHIP_W * SHIP_H * 3;
+    base = p; p += BASE_W * BASE_H * 3;
     all = true;
     if ((size_t)(p - (uint8_t *)mem) + worlds_need() > n) return false;
     worlds_memory(p);
@@ -197,6 +204,8 @@ static void crate(float x, float y, float z, float e, uint32_t c)
     const v3_t A = { x - e, y, z - l }, B = { x + e, y, z - l }, C = { x + e, y + 2 * a, z - l }, D = { x - e, y + 2 * a, z - l }, A2 = { x - e, y, z + l }, B2 = { x + e, y, z + l }, C2 = { x + e, y + 2 * a, z + l }, D2 = { x - e, y + 2 * a, z + l };
     quad(A, B, C, D, c, false); quad(B, B2, C2, C, c, false); quad(A, A2, D2, D, c, false); quad(D, C, C2, D2, c, false); quad(A2, B2, C2, D2, c, false); quad(A, B, B2, A2, c, false);
 }
+static bool ship_kept;                     // the last one is still in done: nothing to do if the same is wanted again
+static void had_none(void) { ship_kept = false; }
 static v3_t jet[6]; static int jets; static float jet_r[6];
 static void engine(float x, float y, float z, float r, float len, uint32_t shell, uint32_t band)
 {
@@ -207,9 +216,14 @@ static void engine(float x, float y, float z, float r, float len, uint32_t shell
 static void gun(float x, float y, float z, int level) { for (int i = 0; i < level; i++) { const ring_t G[] = { { z - .25f, .05f, .05f, y, 0x6a7280 }, { z + .3f + .08f * level, .035f, .035f, y, 0xffd36a }, { z + .38f + .08f * level, .03f, .03f, y, 0 } }; tube(G, 3, x + (x > 0 ? .1f : -.1f) * i, 4, 0x6a7280); } }
 static void wing(float s, float x0, float y0, float z0, float z1, float x1, float y1, float z2, float z3, float h, uint32_t c) { plate((v3_t){ s * x0, y0, z0 }, (v3_t){ s * x1, y1, z2 }, (v3_t){ s * x1, y1, z3 }, (v3_t){ s * x0, y0, z1 }, h, c); }
 uint32_t art_look;
+float art_spin; // of the starbase
 void art_ship(int kind, int parts, float x, float y, float size, float roll, float pitch, float yaw, float flame)
 {
     if (!sky || ship.w) return;
+    static float had[11]; static int had_w, had_h; static uint32_t fire;
+    const float now[11] = { kind, parts, size, roll, pitch, yaw, x, y, art_spin, art_look & 0xFFFF, art_look >> 16 };
+    const bool same = had_w && ship_kept && !memcmp(now, had, sizeof now);
+    if (same) { ship.w = had_w; ship.h = had_h; } else {
     const float k = size / 2.9f;
     int w = ((int)(size * 1.24f) + 8) & ~1, h = ((int)(size * .9f) + 8) & ~1;
     w = MIN(w, SHIP_W); h = MIN(h, SHIP_H);
@@ -221,7 +235,7 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
     scale = k * 2; midx = (x - ship.x) * 2; midy = (y - ship.y) * 2;
     memset(depth, 0xFF, w * h * 8);
     for (int i = 0; i < h; i++) touched[i][0] = w, touched[i][1] = 0;
-    jets = 0; uint32_t fire = 0xff9a50;
+    jets = 0; fire = 0xff9a50;
     const int hold = parts & 3, eng = parts >> 2 & 3, sh = parts >> 4 & 3, gu = parts >> 6 & 3; // each level shows
     const float e = 1 + .13f * eng;
     static const uint32_t BOX[2] = { 0xf2b53c, 0x3fb6a0 };
@@ -285,6 +299,22 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
         }
         fire = 0x50b0ff;
         break; }
+    case BASE_SHIP: { // a wheel that turns, or two, with a hub between them
+        const uint32_t L = art_look, tint = WORLD[L >> 24].tint; const int arms = 3 + (L >> 2 & 1), wheels = 1 + (L & 1), N = 14; const float R = 1.18f - .1f * (wheels - 1), W = .1f, T = .17f;
+        const ring_t HUB[] = { { -.75f, .1f, .1f, 0, 0x6a7280 }, { -.6f, .22f, .22f, 0, 0xc4ccd8 }, { -.1f, .26f, .26f, 0, tint }, { .1f, .26f, .26f, 0, 0xdde3ec }, { .62f, .3f, .3f, 0, 0x8a94a6 }, { .74f, .26f, .26f, 0, 0 } };
+        tube(HUB, 6, 0, 8, 0x59616e);
+        quad((v3_t){ -.16f, -.07f, .76f }, (v3_t){ .16f, -.07f, .76f }, (v3_t){ .16f, .07f, .76f }, (v3_t){ -.16f, .07f, .76f }, 0x9ff0ff, true); // the way in
+        for (int q = 0; q < wheels; q++) {
+            const float z = wheels > 1 ? q ? .34f : -.34f : 0;
+            for (int i = 0; i < N; i++) {
+                const float a = i * 6.2831853f / N + art_spin, b = a + 6.2831853f / N, ca = cosf(a), sa = sinf(a), cb = cosf(b), sb = sinf(b), o = R + W, n = R - W; const uint32_t c = i % 7 == (int)(L >> 4) % 7 ? tint : i & 1 ? 0xb4bdca : 0xdfe4ec;
+                quad((v3_t){ o * ca, o * sa, z - T }, (v3_t){ o * cb, o * sb, z - T }, (v3_t){ o * cb, o * sb, z + T }, (v3_t){ o * ca, o * sa, z + T }, c, false);
+                quad((v3_t){ n * ca, n * sa, z - T }, (v3_t){ n * cb, n * sb, z - T }, (v3_t){ n * cb, n * sb, z + T }, (v3_t){ n * ca, n * sa, z + T }, 0xffd890, i % 3 == 0);
+                for (int e = -1; e < 2; e += 2) quad((v3_t){ o * ca, o * sa, z + e * T }, (v3_t){ o * cb, o * sb, z + e * T }, (v3_t){ n * cb, n * sb, z + e * T }, (v3_t){ n * ca, n * sa, z + e * T }, c, false);
+            }
+            for (int i = 0; i < arms; i++) { const float a = i * 6.2831853f / arms + .3f + art_spin, c = cosf(a), d = sinf(a), w = .055f; for (int e = -1; e < 2; e += 2) { quad((v3_t){ .2f * c - w * d, .2f * d + w * c, z + e * w }, (v3_t){ R * c - w * d, R * d + w * c, z + e * w }, (v3_t){ R * c + w * d, R * d - w * c, z + e * w }, (v3_t){ .2f * c + w * d, .2f * d - w * c, z + e * w }, 0x9aa4b4, false); quad((v3_t){ .2f * c - e * w * d, .2f * d + e * w * c, z - w }, (v3_t){ R * c - e * w * d, R * d + e * w * c, z - w }, (v3_t){ R * c - e * w * d, R * d + e * w * c, z + w }, (v3_t){ .2f * c - e * w * d, .2f * d + e * w * c, z + w }, 0x7a8494, false); } }
+        }
+        break; }
     default: { // pirates, each one different, and the patrol
         const bool cop = kind == PATROL_SHIP;
         const uint32_t L = cop ? 0x8421 : art_look;
@@ -320,8 +350,10 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
             o[0] = p & 255; o[1] = p >> 8; o[2] = n;
         }
     }
-    thing_t *t = put(VESSEL, ship.x, ship.y, ship.x + w, ship.y + h);
-    if (t) t->s = 0;
+    memcpy(had, now, sizeof had); had_w = w; had_h = h; ship_kept = true;
+    }
+    thing_t *t = put(VESSEL, ship.x, ship.y, ship.x + ship.w, ship.y + ship.h);
+    if (t) t->s = 0, t->moves = !same;
     for (int i = 0; i < jets && flame > 0; i++) {
         const float X = ship.x + jet[i].x / 2, Y = ship.y + jet[i].y / 2;
         art_glow(X, Y, size * .17f * jet_r[i] * (.8f + flame * .4f), 0xffe8c8, .9f * flame); art_glow(X, Y, size * .42f * jet_r[i] * (.8f + flame * .4f), fire, .75f * flame);
@@ -466,6 +498,37 @@ static APP_HOT void draw_ship(uint16_t *px, int stride, rect_t c)
         }
     }
 }
+void art_base(int world, float x, float y, float size) // from far away. Call it before art_ship()
+{
+    const uint32_t look = (WORLD[world].seed & 0xFFFFFF) | (uint32_t)world << 24, key = look ^ WORLD[world].tint * 31 ^ 1;
+    if (!sky || ship.w) return;
+    if (base_is.key != key) {
+        const int had = count; const uint32_t was_look = art_look;
+        art_look = look; art_ship(BASE_SHIP, 0, SCR_W / 2, 200, 106, .5f, .5f, .6f, 0);
+        base_is.key = key; base_is.w = MIN(ship.w, BASE_W); base_is.h = MIN(ship.h, BASE_H);
+        for (int j = 0; j < base_is.h; j++) for (int i = 0; i < base_is.w; i++) { const bool in = i >= touched[j][0] && i < touched[j][1]; uint8_t *o = base + (j * base_is.w + i) * 3; const uint8_t *s = done + (j * ship.w + i) * 3; o[0] = s[0]; o[1] = s[1]; o[2] = in ? s[2] : 0; }
+        count = had; art_look = was_look; ship.w = 0;
+    }
+    const float k = size / 106, w = base_is.w * k / 2, h = base_is.h * k / 2;
+    thing_t *t = put(FAR_BASE, x - w, y - h, x + w, y + h);
+    if (t) t->x = x - w, t->y = y - h, t->r = 1 / k;
+}
+static APP_HOT void draw_base(const thing_t *t, uint16_t *px, int stride, rect_t c)
+{
+    const int step = (int)(t->r * 65536);
+    for (int y = c.y0; y < c.y1; y++) {
+        const int j = (int)((y + .5f - t->y) * t->r); uint16_t *o = px + y * stride;
+        if (j < 0 || j >= base_is.h) continue;
+        int u = (int)((c.x0 + .5f - t->x) * t->r * 65536);
+        for (int x = c.x0; x < c.x1; x++, u += step) {
+            const int i = u >> 16; if (u < 0 || i >= base_is.w) continue;
+            const uint8_t *s = base + (j * base_is.w + i) * 3;
+            if (!s[2]) continue;
+            const uint16_t p = s[0] | s[1] << 8, d = o[x]; const int a = s[2], b = 4 - a;
+            o[x] = ((p >> 11) * a + (d >> 11) * b) >> 2 << 11 | ((p >> 5 & 63) * a + (d >> 5 & 63) * b) >> 2 << 5 | ((p & 31) * a + (d & 31) * b) >> 2;
+        }
+    }
+}
 void art_draw(uint16_t *px, int stride, rect_t c)
 {
     for (int y = c.y0; y < c.y1; y++) { if (sky) memcpy(px + y * stride + c.x0, sky + y * SCR_W + c.x0, (c.x1 - c.x0) * 2); else memset(px + y * stride + c.x0, 0, (c.x1 - c.x0) * 2); }
@@ -480,6 +543,7 @@ void art_draw(uint16_t *px, int stride, rect_t c)
         case GLOW: draw_glow(t, px, stride, r); break;
         case LINE: draw_line(t, px, stride, r); break;
         case VESSEL: draw_ship(px, stride, r); break;
+        case FAR_BASE: draw_base(t, px, stride, r); break;
         }
     }
 }
@@ -489,7 +553,11 @@ int art_changed(rect_t *out)
     int n = 0;
     bool full = all;
     all = false;
-    static rect_t is[THINGS]; int nis = 0;
+    static rect_t is[THINGS], rested; int nis = 0;
+    rect_t rests = { 0 }; // a ship that was drawn as before. Once it moves or is gone, its old place has to be drawn again too
+    for (int i = 0; i < count; i++) if (list[i].what == VESSEL && !list[i].moves) rests = list[i].b;
+    if (rested.x1 && !rests.x1 && nwas < THINGS) was[nwas++] = rested;
+    rested = rests;
     for (int i = 0; i < count; i++) if (list[i].moves) is[nis++] = list[i].b;
     for (int i = 0; i < nis + nwas && !full; i++) {
         rect_t r = i < nis ? is[i] : was[i - nis];

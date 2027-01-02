@@ -9,11 +9,11 @@ int main(void)
     for (int seed = 0; seed < 256; seed += 51) {
         game_new(seed);
         for (int y = -60; y < 61; y++) for (int x = -60; x < 61; x++) {
-            S.sx = x; S.sy = y; arrive_at_star(); stars++; n += worlds;
+            S.sx = x; S.sy = y; arrive_at_star(); stars++; n += places;
             uint32_t h = 0; for (const char *c = SUN.name; *c; c++) h = h * 131 + *c; if (!seen[h & 65535]) seen[h & 65535] = 1, names++;
             int ways = 0; for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) ways += (i || j) && in_reach(x + i, y + j);
             lonely += ways < 8;
-            for (int i = 0; i < worlds; i++) {
+            for (int i = 0; i < places; i++) {
                 const world_t *a = &WORLD[i]; lengthy += strlen(a->name) > 8; edge += a->x < 40 || a->x > 328 || a->y - a->r < 56 || a->y + a->r + 40 > 436;
                 for (int j = 0; j < i; j++) { const world_t *b = &WORLD[j]; twice += !strcmp(a->name, b->name); const int dx = abs(a->x - b->x), dy = b->y - a->y; close += hypotf(dx, dy) < a->r + b->r + 20 || (dx < 84 && ((dy > 0 && dy < a->r + b->r + 30) || (dy < 0 && -dy < a->r + b->r + 30))); }
             }
