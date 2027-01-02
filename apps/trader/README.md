@@ -18,4 +18,4 @@ A space trader for the memory card. Buy where things are cheap, fly there yourse
 - `tools/balance.c`, `tools/flights.c`: simulated traders and pilots, to see how hard it is; `tools/stars.c`: looks for worlds that overlap; `tools/fuzz.c`: random fingers
 - `web/`: the same code in a browser. `web/build.sh` makes `trader.wasm`, `web/fonts.js` packs it with the letters into `data.js` for the page, `web/play.js` plays a script and saves pictures. `web/build.sh <file> -DTESTS` lets a script open any page
 
-Build the app with `python ../../sdk/build.py .`. It builds, but has not run on a board or in the emulator yet.
+Build the app with `python ../../sdk/build.py .`. It has run inside the launcher in Espressif's emulator, jumps and flights included, also with as little fast memory free as next to Wi-Fi. It has not run on a board yet. Counted there in instructions, flying and jumping take 20 to 35 ms a picture with the work of both cores added up.

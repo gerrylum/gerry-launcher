@@ -29,6 +29,7 @@ static uint8_t *done;                      // and at its own: two bytes of colou
 static struct { int w, h, x, y; } ship;
 static uint8_t ASIN[1025];                 // -1 to 1 -> -90 to 90 degrees, 0 to 255
 static uint8_t ROOT[513];                  // square root, 0 to 255
+static float OVER_[256];                   // 255 over that: a division is a call
 static APP_FAST const uint8_t BAY[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
 bool art_memory(void *mem, size_t n)
@@ -39,6 +40,7 @@ bool art_memory(void *mem, size_t n)
     if (!ROOT[512]) {
         for (int i = 0; i <= 1024; i++) ASIN[i] = (uint8_t)(asinf(i / 512.f - 1) / 3.14159265f * 255 + 127.5f);
         for (int i = 0; i <= 512; i++) ROOT[i] = (uint8_t)(sqrtf(i / 512.f) * 255 + .5f);
+        for (int i = 0; i < 256; i++) OVER_[i] = 255.f / (i ? i : 1);
     }
     uint8_t *p = mem;
     sky = (uint16_t *)p; p += SCR_W * SCR_H * 2;
@@ -139,6 +141,7 @@ typedef struct { float z, w, h, y; uint32_t rgb; } ring_t; // the colour of the 
 static float m[9], scale, midx, midy;
 static v3_t rot(v3_t p) { return (v3_t){ m[0] * p.x + m[1] * p.y + m[2] * p.z, m[3] * p.x + m[4] * p.y + m[5] * p.z, m[6] * p.x + m[7] * p.y + m[8] * p.z }; }
 static v3_t flat(v3_t p) { const v3_t q = rot(p); const float k = scale * 9 / (9 + q.z); return (v3_t){ midx + q.x * k, midy + q.y * k, q.z }; }
+static int16_t touched[SHIP_H][2]; // from where to where there is ship in a row: the rest need not be looked at
 static void tri(v3_t a, v3_t b, v3_t c, uint32_t rgb, bool bright)
 {
     const v3_t u = { b.x - a.x, b.y - a.y, b.z - a.z }, v = { c.x - a.x, c.y - a.y, c.z - a.z };
@@ -165,6 +168,8 @@ static void tri(v3_t a, v3_t b, v3_t c, uint32_t rgb, bool bright)
             lo = MIN(lo, x); hi = MAX(hi, x);
         }
         const int x0 = MAX(0, (int)ceilf(lo - .5f)), x1 = MIN(W, (int)ceilf(hi - .5f));
+        if (x0 >= x1) continue;
+        int16_t *t = touched[y >> 1]; t[0] = MIN(t[0], x0 >> 1); t[1] = MAX(t[1], (x1 + 1) >> 1);
         float z = (p[0].z + 8 + (x0 + .5f - p[0].x) * dzx + (Y - p[0].y) * dzy) * 4000;
         uint16_t *o = paint_ + y * W, *dp = depth + y * W;
         for (int x = x0; x < x1; x++, z += dzx * 4000) { const uint16_t k = (uint16_t)CLAMP(z, 0, 65000); if (k < dp[x]) { dp[x] = k; o[x] = col; } }
@@ -215,6 +220,7 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
     ship.w = w; ship.h = h; ship.x = (int)floorf(x - w / 2.f); ship.y = (int)floorf(y - h / 2.f);
     scale = k * 2; midx = (x - ship.x) * 2; midy = (y - ship.y) * 2;
     memset(depth, 0xFF, w * h * 8);
+    for (int i = 0; i < h; i++) touched[i][0] = w, touched[i][1] = 0;
     jets = 0; uint32_t fire = 0xff9a50;
     const int hold = parts & 3, eng = parts >> 2 & 3, sh = parts >> 4 & 3, gu = parts >> 6 & 3; // each level shows
     const float e = 1 + .13f * eng;
@@ -301,10 +307,13 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
     // to its own size
     const int W = w * 2;
     for (int j = 0; j < h; j++) {
-        const uint16_t *d = depth + j * 2 * W, *c = paint_ + j * 2 * W;
-        uint8_t *o = done + j * w * 3;
-        for (int i = 0; i < w; i++, d += 2, c += 2, o += 3) {
+        const int i0 = touched[j][0], i1 = touched[j][1];
+        if (i0 >= i1) continue;
+        const uint16_t *d = depth + j * 2 * W + i0 * 2, *c = paint_ + j * 2 * W + i0 * 2;
+        uint8_t *o = done + (j * w + i0) * 3;
+        for (int i = i0; i < i1; i++, d += 2, c += 2, o += 3) {
             if ((d[0] & d[1] & d[W] & d[W + 1]) == 0xFFFF) { o[2] = 0; continue; }
+            if (c[0] == c[1] && c[0] == c[W] && c[0] == c[W + 1] && d[0] != 0xFFFF && d[1] != 0xFFFF && d[W] != 0xFFFF && d[W + 1] != 0xFFFF) { o[0] = c[0] & 255; o[1] = c[0] >> 8; o[2] = 4; continue; } // most of it
             int r = 0, g = 0, b = 0, n = 0;
             for (int q = 0; q < 4; q++) { const int at = (q & 1) + (q >> 1) * W; if (d[at] == 0xFFFF) continue; const uint16_t p = c[at]; r += p >> 11; g += p >> 5 & 63; b += p & 31; n++; }
             const uint16_t p = (r + n / 2) / n << 11 | (g + n / 2) / n << 5 | (b + n / 2) / n;
@@ -320,14 +329,14 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
 }
 
 /* ---------- drawing, on both cores at once ---------- */
-static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t c)
+static inline __attribute__((always_inline)) void ball(const thing_t *t, uint16_t *px, int stride, rect_t c, const bool rings)
 {
     look_t look;
     worlds_look(t->a, &look);
     const uint8_t *pal = look.pal, *tex = look.tex;
     const int tw = look.w, th = look.h;
     const float R = t->r, i_ = 1 / R, lx = t->s, ly = t->t, lz = sqrtf(MAX(.02f, 1 - lx * lx - ly * ly));
-    const bool rings = WORLD[t->a].rings;
+    const bool gas = WORLD[t->a].air;
     const float ang = rings ? -.34f : -.2f - .05f * t->a, ca = cosf(ang), sa = sinf(ang);
     const uint32_t air = WORLD[t->a].tint;
     const int ar = R_(air), ag = G_(air), ab = B_(air), shift = (int)(t->u * tw * 256);
@@ -356,7 +365,7 @@ static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t
                 }
             }
             if (cover <= 0 || r2 >= 1.0f) {
-                if (r2 < out2 && WORLD[t->a].air) { // the air shines a little past the edge
+                if (r2 < out2 && gas) { // the air shines a little past the edge
                     const float e = (HALO * HALO - r2) / (HALO * HALO - 1), l = dx * lx + dy * ly + .3f;
                     if (l > 0) { const int k = (int)(e * e * MIN(l, 1) * 110); o[x] = add(o[x], ar * k >> 8, ag * k >> 8, ab * k >> 8, q); }
                 }
@@ -365,7 +374,7 @@ static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t
             }
             const float z = ROOT[(int)((1 - r2) * 512)] * (1 / 255.f);
             const int cl = ROOT[(int)((1 - MIN(v * v, 1)) * 512)];
-            const float w = u * 255.f / (cl ? cl : 1);
+            const float w = u * OVER_[cl];
             const int lon = ASIN[(int)(CLAMP(w, -1, 1) * 512) + 512], lat = ASIN[(int)(CLAMP(v, -1, 1) * 512) + 512];
             int tu = ((lon * (tw / 2) + q * 14 + shift) >> 8), tv = (lat * th + q * 14) >> 8;
             if (tu >= tw) tu -= tw;
@@ -376,7 +385,7 @@ static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t
             l = l * 1.25f + .06f; l = l < 0 ? 0 : l > 1 ? 1 : l;
             const int s = (int)(l * (.5f + .5f * z) * 285) + 6, n = (int)((1 - l) * 256);
             const float rim = 1 - z, a = rim * rim * (thick + rim * .6f) * (l + .04f);
-            const int k = !WORLD[t->a].air ? 0 : (int)(a * 256);
+            const int k = !gas ? 0 : (int)(a * 256);
             int cr = (p[0] * s >> 8) + (p[4] * n >> 8) + (ar * k >> 8), cg = (p[1] * s >> 8) + (p[5] * n >> 8) + (ag * k >> 8), cb = (p[2] * s >> 8) + (p[6] * n >> 8) + (ab * k >> 8);
             if (ring > 0) { const int f = 256 - ring; cr = (cr * f + rr * ring) >> 8; cg = (cg * f + rr * 220 / 256 * ring) >> 8; cb = (cb * f + rr * 170 / 256 * ring) >> 8; }
             if (cover < 1) { const int f = (int)(cover * 256), g = 256 - f; const uint16_t b = o[x]; cr = (cr * f + (b >> 11 << 3) * g) >> 8; cg = (cg * f + (b >> 5 & 63) * 4 * g) >> 8; cb = (cb * f + (b & 31) * 8 * g) >> 8; }
@@ -384,6 +393,7 @@ static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t
         }
     }
 }
+static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t c) { if (WORLD[t->a].rings) ball(t, px, stride, c, true); else ball(t, px, stride, c, false); }
 static APP_HOT void draw_rock(const thing_t *t, uint16_t *px, int stride, rect_t c)
 {
     const uint8_t *img = art + AT_ROCKS + t->a * ROCK_W * ROCK_W;
@@ -443,7 +453,9 @@ static APP_HOT void draw_line(const thing_t *t, uint16_t *px, int stride, rect_t
 }
 static APP_HOT void draw_ship(uint16_t *px, int stride, rect_t c)
 {
+    const rect_t all = c;
     for (int y = c.y0; y < c.y1; y++) {
+        c.x0 = MAX(all.x0, ship.x + touched[y - ship.y][0]); c.x1 = MIN(all.x1, ship.x + touched[y - ship.y][1]);
         const uint8_t *s = done + ((y - ship.y) * ship.w + c.x0 - ship.x) * 3; uint16_t *o = px + y * stride;
         for (int x = c.x0; x < c.x1; x++, s += 3) {
             if (!s[2]) continue;

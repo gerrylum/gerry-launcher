@@ -8,7 +8,8 @@
 typedef struct { uint8_t pal[2048], tex[MINI_W * MINI_H]; } mini_t;
 static mini_t *mini;                          // one for each world here, half as wide as the ones in trader.bin
 static struct { uint8_t *tex; int world, rows; uint32_t used; } full[2]; // and two as wide: where the ship is, and where it goes
-static int rows[WORLDS];
+static int rows[WORLDS], across;              // and how far the row that is being made has come
+static bool making_small;
 static uint32_t turn;
 static uint8_t P[512];
 typedef struct { float x, y, z, r; } hole_t;
@@ -16,13 +17,15 @@ static struct { int world; v3_t off; float f, sea, cloud, cap, warp, bands, spot
 static uint32_t dice;
 static float rnd(void) { dice = dice * 1664525 + 1013904223; return (dice >> 8) / 16777216.f; }
 
-static float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
-static inline float slope(int h, float x, float y, float z) { h &= 15; const float u = h < 8 ? x : y, v = h < 4 ? y : h == 12 || h == 14 ? x : z; return (h & 1 ? -u : u) + (h & 2 ? -v : v); }
+static inline float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+static const float SLOPE[16][3] = { { 1, 1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 }, { 1, 0, 1 }, { -1, 0, 1 }, { 1, 0, -1 }, { -1, 0, -1 }, { 0, 1, 1 }, { 0, -1, 1 }, { 0, 1, -1 }, { 0, -1, -1 }, { 1, 1, 0 }, { 0, -1, 1 }, { -1, 1, 0 }, { 0, -1, -1 } };
+static inline float slope(int h, float x, float y, float z) { const float *s = SLOPE[h & 15]; return s[0] * x + s[1] * y + s[2] * z; }
 static APP_HOT float noise(float x, float y, float z)
 {
-    const float fx = floorf(x), fy = floorf(y), fz = floorf(z);
-    const int X = (int)fx & 255, Y = (int)fy & 255, Z = (int)fz & 255;
-    x -= fx; y -= fy; z -= fz;
+    int X = (int)x, Y = (int)y, Z = (int)z; // floorf() is a call, and this runs a dozen times for every dot
+    X -= x < X; Y -= y < Y; Z -= z < Z;
+    x -= X; y -= Y; z -= Z;
+    X &= 255; Y &= 255; Z &= 255;
     const float a = fade(x), b = fade(y), c = fade(z);
     const int A = P[X] + Y, B = P[X + 1] + Y, AA = P[A & 255] + Z, AB = P[(A + 1) & 255] + Z, BA = P[B & 255] + Z, BB = P[(B + 1) & 255] + Z;
 #define MIX(p, q, t) ((p) + ((q) - (p)) * (t))
@@ -31,8 +34,8 @@ static APP_HOT float noise(float x, float y, float z)
     const float u0 = MIX(p0, p1, a), u1 = MIX(p2, p3, a), v0 = MIX(q0, q1, a), v1 = MIX(q2, q3, a), u = MIX(u0, u1, b), v = MIX(v0, v1, b);
     return MIX(u, v, c);
 }
-static float fbm(float x, float y, float z, int o) { float s = 0, a = .5f; while (o--) { s += a * noise(x, y, z); x = x * 2.03f + 11; y = y * 2.03f + 5; z = z * 2.03f + 3; a *= .5f; } return s; }
-static float ridge(float x, float y, float z, int o) { float s = 0, a = .5f; while (o--) { s += a * (1 - fabsf(noise(x, y, z)) * 2); x = x * 2.1f + 7; y *= 2.1f; z = z * 2.1f + 9; a *= .5f; } return s; }
+static APP_HOT float fbm(float x, float y, float z, int o) { float s = 0, a = .5f; while (o--) { s += a * noise(x, y, z); x = x * 2.03f + 11; y = y * 2.03f + 5; z = z * 2.03f + 3; a *= .5f; } return s; }
+static APP_HOT float ridge(float x, float y, float z, int o) { float s = 0, a = .5f; while (o--) { s += a * (1 - fabsf(noise(x, y, z)) * 2); x = x * 2.1f + 7; y *= 2.1f; z = z * 2.1f + 9; a *= .5f; } return s; }
 static float smooth(float a, float b, float x) { x = CLAMP((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
 
 /* ---------- colours: 128 for the ground, 64 for what lies over it and 64 that shine ---------- */
@@ -85,13 +88,13 @@ static void plan(int world)
     W.holes = w->kind == MOON ? 18 : w->kind == DESERT ? 5 : w->kind == ICE ? 4 : 0;
     for (int i = 0; i < W.holes; i++) { const float z = rnd() * 2 - 1, a = rnd() * 6.28f, q = sqrtf(1 - z * z), k = rnd(); W.hole[i] = (hole_t){ q * cosf(a), z, q * sinf(a), .07f + .36f * k * k * k }; }
 }
-static APP_HOT void row(uint8_t *tex, int w, int h, int j)
+static APP_HOT void row(uint8_t *tex, int w, int h, int j, int from, int to)
 {
     static const uint8_t BAY[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
     const int kind = WORLD[W.world].kind;
     const float la = ((j + .5f) / h - .5f) * 3.14159265f, y = sinf(la), cl = cosf(la);
     const int fine = w > MINI_W;
-    for (int i = 0; i < w; i++) {
+    for (int i = from; i < to; i++) {
         const float lo = (i + .5f) / w * 6.2831853f, x = cl * cosf(lo), z = cl * sinf(lo), d = (BAY[(j & 3) << 2 | (i & 3)] + .5f) / 16;
         const float X = x * W.f + W.off.x, Y = y * W.f + W.off.y, Z = z * W.f + W.off.z;
         float g = .5f, over = 0, lit = 0, dent = 0;
@@ -149,7 +152,7 @@ void worlds_new(void)
     memset(mini, 0, sizeof(mini_t) * WORLDS);
     for (int i = 0; i < worlds; i++) colours(mini[i].pal, &WORLD[i]);
 }
-bool worlds_grow(int n, int want) // n: rows of a small one. want: the world that is seen large. True: something changed
+bool worlds_grow(int n, int want) // n: quarter rows of a small one, 40 dots each. want: the world that is seen large. True: something changed
 {
     if (!mini || WORLD[0].kind == DRAWN) return false;
     if (want >= worlds) want = 0;
@@ -161,9 +164,14 @@ bool worlds_grow(int n, int want) // n: rows of a small one. want: the world tha
         int w = want;
         if (rows[w] == MINI_H && full[f].rows == TEX_H) for (w = 0; w < worlds && rows[w] == MINI_H; w++) { }
         if (w == worlds) break;
-        if (W.world != w) plan(w);
-        if (rows[w] < MINI_H) { row(mini[w].tex, MINI_W, MINI_H, rows[w]++); n--; }
-        else { row(full[f].tex, TEX_W, TEX_H, full[f].rows++); n -= 2; }
+        if (W.world != w) { plan(w); across = 0; }
+        const bool small = rows[w] < MINI_H;
+        if (small != making_small) { making_small = small; across = 0; }
+        const int wide = small ? MINI_W : TEX_W, to = across + n * 40 > wide ? wide : across + n * 40;
+        row(small ? mini[w].tex : full[f].tex, wide, small ? MINI_H : TEX_H, small ? rows[w] : full[f].rows, across, to);
+        n -= (to - across) / 40;
+        across = to;
+        if (across == wide) { across = 0; if (small) rows[w]++; else full[f].rows++; }
         any = true;
     }
     return any;

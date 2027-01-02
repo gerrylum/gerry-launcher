@@ -514,9 +514,9 @@ static bool step(float dt, double ms)
     const bool told = toast_left > 0;
     if (toast_left > 0) toast_left -= dt;
     place_ball(dt);
-    static float rows = 4; // as many as the board can do without the picture starting to jerk
-    rows = clampf(rows + (dt > .03f ? -.5f : .25f), 1, page == WARP ? 9 : page == FLY || page == EVENT ? 2 : 6);
-    worlds_grow((int)rows, page == DEST || page == MEET || page == FLY || page == EVENT || page == WARP ? target : S.world);
+    static float bits = 16; // as many as the board can do without the picture starting to jerk
+    bits = clampf(bits + (dt > .03f ? -2 : 1), page == WARP ? 4 : 2, page == WARP ? 24 : page == FLY || page == EVENT ? 8 : 24);
+    worlds_grow((int)bits, page == DEST || page == MEET || page == FLY || page == EVENT || page == WARP ? target : S.world);
     if (page == WARP && age > 3.6f) { warped(); return true; }
     if (page == FLY) {
         float tx, ty;
