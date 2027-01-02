@@ -4,7 +4,7 @@ An endless runner for the memory card: an orange tabby cat runs over the rooftop
 
 - Tap or swipe up to jump, and again in the air for a second jump. Swipe left or right to change lanes. Swipe down to slide under washing.
 - A run gets harder the longer it lasts, without end: the cat runs faster, the obstacles come sooner after each other and leave fewer ways through, the gaps get wider.
-- There are three kinds of gaps between the roofs, and a run begins with one of each: short ones to jump over; long ones with two planks, of which the dark one with the cracks breaks; and long ones with a ramp in one lane that throws the cat across. The long ones are too far even for two jumps.
+- There are three kinds of gaps between the roofs, and a run begins with one of each: short ones to jump over; long ones with two planks, of which the darker one with a crack breaks; and long ones with a ramp in one lane that throws the cat across. The long ones are too far even for two jumps.
 - During a run, swipes from the edges of the screen steer the cat too and do not leave the game (for the left edge this needs launcher 1.1.10). BOOT still leaves it. Between runs, all is as in other apps.
 - The left button on the title screen changes the light: Moonlight, Morning or Dusk. The best score, the light and the quality are saved.
 - **Speed test** lets the game play itself for about 25 seconds, once with each way of drawing, and shows a table: frames a second, the longest frame, and the time per frame for working out the shapes and for painting them, all in milliseconds. The best looking one with at least 37 frames a second is marked. Tap another line to pick that instead. The same numbers go to the serial port.
