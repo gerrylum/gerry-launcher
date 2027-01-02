@@ -7,6 +7,12 @@ extern const uint8_t *art; // trader.bin
 typedef struct { float x, y, z; } v3_t;
 enum { RAIDER = SHIPS, PATROL_SHIP }; // after the ships one can buy
 
+typedef struct { const uint8_t *pal, *tex; int w, h; } look_t;
+size_t worlds_need(void);                       // worlds.c: bytes for the pictures of worlds that are made here
+void worlds_memory(uint8_t *p);
+void worlds_new(void);                          // other worlds than before
+bool worlds_grow(int n, int want);
+void worlds_look(int world, look_t *l);
 bool art_memory(void *mem, size_t n);          // what the launcher lends. 0: taken back
 void art_sky(uint32_t tint, uint32_t other, int seed);         // the stars and the dust behind everything, in two colours. Only worked out again when it changes
 void art_clear(void);                          // a new list. Later things cover earlier ones

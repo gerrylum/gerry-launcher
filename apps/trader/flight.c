@@ -39,7 +39,7 @@ void pirate_make(uint32_t luck)
     seed = luck | 1; rnd(); rnd();
     strcpy(P.name, A[pick(12)]); strcat(P.name, " "); strcat(P.name, B[pick(12)]);
     P.look = (uint32_t)(rnd() * 16777216.f);
-    P.tough = .85f + rnd() * .5f + clampf(S.day, 0, 60) * .008f; P.wild = .75f + rnd() * .6f; P.pace = .8f + rnd() * .5f; P.guns = pick(3);
+    P.tough = .85f + rnd() * .5f + trouble() * .008f; P.wild = .75f + rnd() * .6f; P.pace = .8f + rnd() * .5f; P.guns = pick(3);
 }
 static void plan(void) // three to five different parts, harder ones more often as time goes by
 {
@@ -48,9 +48,9 @@ static void plan(void) // three to five different parts, harder ones more often 
     const bool race = F.kind == RACE;
     F.nplan = 3 + pick(3);
     for (int i = 0; i < F.nplan; i++) {
-        int k;
+        int k, tries = 0;
         do k = race ? (int[]){ WALLS, GATES, NETS, DRIFT, MINES, COMETS }[pick(6)] : F.kind == CHASE ? (int[]){ DRIFT, WALLS, COMETS, NETS, MINES }[pick(5)] : pick(STRETCHES);
-        while (had >> k & 1 || (S.day < 3 && (k == NETS || k == MINES || k == STORM)));
+        while ((had >> k & 1 && ++tries < 30) || (S.day < 3 && (k == NETS || k == MINES || k == STORM))); // there may be fewer kinds than parts, then one comes twice
         had |= 1u << k; F.plan[i] = k;
         sum += len[i] = .8f + rnd() * .5f;
     }
@@ -68,7 +68,7 @@ void flight_start(int kind, int to, int foe, uint32_t luck)
     F.sky = pick(64);
     stone = STONES[pick(7)];
     sight.what = pick(4); sight.side = rnd() < .5f ? -1 : 1; sight.y = 60 + rnd() * 230; sight.size = .6f + rnd();
-    do sight.world = pick(WORLDS); while (sight.world == to || sight.world == S.world);
+    do sight.world = pick(worlds); while (sight.world == to || sight.world == S.world);
     for (int i = 0; i < LEN(star); i++) star[i] = (v3_t){ (rnd() - .5f) * 26, (rnd() - .5f) * 30, 2 + rnd() * 38 };
     x = vx = vy = px = camx = camy = shake = flash = boost = rush = wayx = windx = windy = goal_in = goalx = 0; y = py = wayy = goaly = .6f;
     next_rock = .6f; next_can = 1.4f; next_thing = .5f; next_shot = .5f; foe_shot = 2; safe = 0; burst_left = chain = 0;
@@ -110,7 +110,7 @@ static void stone_at(float X, float Y, float size) // never into the open way
 static void new_can(float X, float Y) { for (int i = 0; i < LEN(can); i++) if (!can[i].used) { can[i] = (can_t){ clampf(X, -WIDE, WIDE), clampf(Y, -TALL, TALL), FAR, true }; return; } }
 static void comes(float dt, float speed)
 {
-    const float hard = clampf(S.day, 0, 50) / 50 + (F.kind == CHASE ? .8f : F.kind == RACE ? .5f : 0), pace = 17 / speed;
+    const float hard = clampf(clampf(trouble() / 50.f, 0, 1.3f) + (F.kind == CHASE ? .8f : F.kind == RACE ? .5f : 0), 0, 1.8f), pace = 17 / speed;
     // the open way wanders about, never faster than any ship can follow
     goal_in -= dt;
     if (goal_in < 0) { goal_in = .8f + rnd() * 1.2f; goalx = (rnd() - .5f) * 2.9f; goaly = (rnd() - .5f) * 3.1f; }
@@ -157,7 +157,7 @@ static void meets_ship(obj_t *o)
     const float wide = .3f * SHIP[S.ship].girth / 100, d = hypotf((o->x - x) * .9f, o->y - y);
     switch (o->what) {
     case GATE:
-        if (d < o->size && !F.dead) { chain++; F.found += (4 + S.day / 5) * (chain < 5 ? chain : 5); F.heard.gate = true; rush = 1; burst(o->x, o->y, SHIP_Z, 7, 0x60c8ff, .5f); } else chain = 0;
+        if (d < o->size && !F.dead) { chain++; F.found += (4 + trouble() / 5) * (chain < 5 ? chain : 5); F.heard.gate = true; rush = 1; burst(o->x, o->y, SHIP_Z, 7, 0x60c8ff, .5f); } else chain = 0;
         break;
     case NET: if (off_line(o) < .12f + wide * .8f) struck(15); break;
     case MINE: if (d < o->size + wide + .12f) { struck(20); burst(o->x, o->y, SHIP_Z, 8, 0xff5030, .8f); o->used = false; } break;
@@ -199,7 +199,7 @@ void flight_step(float dt, float tx, float ty)
         if (!c->used) continue;
         const float oz = c->z;
         c->z -= speed * dt;
-        if (oz > SHIP_Z && c->z <= SHIP_Z + .01f && hypotf(c->x - x, c->y - y) < .85f && !F.dead) { c->used = false; F.found += 5 + S.day / 2 + pick(8); F.heard.catch_ = true; burst(c->x, c->y, SHIP_Z, 6, 0x50ffc0, .4f); }
+        if (oz > SHIP_Z && c->z <= SHIP_Z + .01f && hypotf(c->x - x, c->y - y) < .85f && !F.dead) { c->used = false; F.found += 5 + trouble() / 2 + pick(8); F.heard.catch_ = true; burst(c->x, c->y, SHIP_Z, 6, 0x50ffc0, .4f); }
         if (c->z < .5f) c->used = false;
     }
     // the other ship
@@ -216,7 +216,7 @@ void flight_step(float dt, float tx, float ty)
             F.heard.shot = true;
         }
         if (foe_shot < 0 && foez < 18) {
-            const float slow = (1.15f - clampf(S.day, 0, 50) * .008f) * (P.guns == 1 ? 1.25f : 1), ax = x + vx * .3f, ay = y + vy * .3f;
+            const float slow = (1.15f - clampf(trouble(), 0, 70) * .008f) * (P.guns == 1 ? 1.25f : 1), ax = x + vx * .3f, ay = y + vy * .3f;
             if (P.guns == 2) { if (burst_left <= 0) burst_left = 3; foe_shot = --burst_left ? .17f : slow * 1.7f; } else foe_shot = slow;
             if (P.guns == 1) { shoot(false, foex, foey, foez - 1, ax - .55f, ay, SHIP_Z, 23); shoot(false, foex, foey, foez - 1, ax + .55f, ay, SHIP_Z, 23); } else shoot(false, foex, foey, foez - 1, ax, ay, SHIP_Z, 23);
         }

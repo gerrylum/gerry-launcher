@@ -1,17 +1,21 @@
 #include "game.h"
+#include <math.h>
 
 const good_t GOOD[GOODS] = { { "Water", 20 }, { "Food", 40 }, { "Metal", 75 }, { "Medicine", 140 }, { "Chips", 240 }, { "Relics", 420 } };
-const world_t WORLD[WORLDS] = {
+static const world_t HOME[WORLDS] = {
     //                                                            water food metal meds chips relics
-    { "Verda",   "Farms and forests",  84, 246, 26, 0x6fdc8c, {  1,  2, -1,  0, -2,  0 } },
-    { "Cinder",  "Lava mines",        302, 318, 23, 0xff7a45, { -2, -1,  2, -1,  0,  0 } },
-    { "Hale",    "Ice fields",        190, 98, 23, 0x9fdcff, {  2, -2,  0,  1,  0, -1 } },
-    { "Novum",   "One great city",    192, 216, 26, 0x7fb0ff, { -1, -1, -2,  0,  2, -2 } },
-    { "Ochre",   "Desert traders",     64, 130, 24, 0xf0b060, { -2,  0,  1, -2, -1,  1 } },
-    { "Lumen",   "Glowing jungle",    194, 344, 23, 0xff8fd0, {  0,  1, -1,  2, -1,  0 } },
-    { "Goliath", "Gas giant station", 298, 172, 26, 0xffcf8a, { -1, -2, -2, -2,  1, -2 } },
-    { "The Knot", "No questions asked", 68, 362, 18, 0xc9a2ff, { 0, -1,  0, -2, -2,  2 } },
+    { "Verda",   "Farms and forests",  84, 246, 26, 0x6fdc8c, {  1,  2, -1,  0, -2,  0 }, DRAWN, 0, 18, false, false },
+    { "Cinder",  "Lava mines",        302, 318, 23, 0xff7a45, { -2, -1,  2, -1,  0,  0 }, DRAWN, 0, 18, false, false },
+    { "Hale",    "Ice fields",        190, 98, 23, 0x9fdcff, {  2, -2,  0,  1,  0, -1 }, DRAWN, 0, 18, false, false },
+    { "Novum",   "One great city",    192, 216, 26, 0x7fb0ff, { -1, -1, -2,  0,  2, -2 }, DRAWN, 0, 26, false, false },
+    { "Ochre",   "Desert traders",     64, 130, 24, 0xf0b060, { -2,  0,  1, -2, -1,  1 }, DRAWN, 0, 18, false, false },
+    { "Lumen",   "Glowing jungle",    194, 344, 23, 0xff8fd0, {  0,  1, -1,  2, -1,  0 }, DRAWN, 0, 26, false, false },
+    { "Goliath", "Gas giant station", 298, 172, 26, 0xffcf8a, { -1, -2, -2, -2,  1, -2 }, DRAWN, 0, 18, true, false },
+    { "The Knot", "No questions asked", 68, 362, 18, 0xc9a2ff, { 0, -1,  0, -2, -2,  2 }, DRAWN, 0, 0, false, true },
 };
+world_t WORLD[WORLDS];
+int worlds;
+star_t SUN;
 const part_t PART[PARTS] = {
     { "Hold",   { 0 }, { 0, 1500, 5000, 14000 } },
     { "Engine", { "Slow", "Quick", "Fast", "Blazing" }, { 0, 2000, 6000, 15000 } },
@@ -29,7 +33,7 @@ save_t S;
 
 static uint32_t hash(uint32_t a, uint32_t b, uint32_t c)
 {
-    uint32_t h = S.seed * 0x9E3779B1u ^ a * 0x85EBCA77u ^ b * 0xC2B2AE3Du ^ (c + 1) * 0x27D4EB2Fu;
+    uint32_t h = (S.seed | (uint8_t)S.sx << 8 | (uint8_t)S.sy << 16) * 0x9E3779B1u ^ a * 0x85EBCA77u ^ b * 0xC2B2AE3Du ^ (c + 1) * 0x27D4EB2Fu;
     h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; return h ^ h >> 15;
 }
 static float unit(uint32_t h) { return (h >> 8) / 16777216.f; }
@@ -41,6 +45,110 @@ static void set_push(int w, int g, int v)
     S.push[i / 2] = (S.push[i / 2] & ~(15 << s)) | (v + 8) << s;
 }
 
+
+/* ---------- the stars: nothing of them is kept, everything comes from the seed and the place ---------- */
+uint32_t hsv(float h, float s, float v)
+{
+    h = (h - floorf(h)) * 6;
+    const int i = (int)h; const float f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    const float c[6][3] = { { v, t, p }, { q, v, p }, { p, v, t }, { p, q, v }, { t, p, v }, { v, p, q } }, *k = c[i % 6];
+    return (uint32_t)(k[0] * 255) << 16 | (uint32_t)(k[1] * 255) << 8 | (uint32_t)(k[2] * 255);
+}
+static uint32_t dice;
+static int roll(int n) { dice = dice * 1664525 + 1013904223; return (int)((dice >> 9) % n); }
+static void name_it(char *s)
+{
+    static const char A[][5] = { "Ka", "Ve", "Or", "Zan", "Tal", "Mi", "Xe", "Bel", "Dra", "Eri", "Fen", "Gal", "Hy", "Iso", "Jun", "Kry", "Lu", "Mor", "Ne", "Os", "Pra", "Qua", "Rho", "Sel", "Thal", "Ul", "Vor", "Wyn", "Ys", "Zeph", "Ar", "Cor" };
+    static const char B[][5] = { "dor", "ra", "ris", "th", "mar", "lon", "vek", "tia", "rus", "no", "lix", "gard", "ria", "ton", "pha", "zar", "mis", "des", "une", "kai", "bex", "dara", "vos", "lune" };
+    strcpy(s, A[roll(32)]); strcat(s, B[roll(24)]);
+}
+star_t star_at(int sx, int sy)
+{
+    static const struct { const char *s; uint32_t rgb; float size; } T[] = { { "Yellow sun", 0xffe08a, 1 }, { "Orange sun", 0xffb060, 1.05f }, { "Red dwarf", 0xff6a4a, .75f }, { "Blue giant", 0x86b4ff, 1.5f }, { "White sun", 0xf0f4ff, 1.1f }, { "Red giant", 0xff7a50, 1.6f }, { "White dwarf", 0xd8e8ff, .6f }, { "Violet star", 0xc090ff, 1 }, { "Green star", 0x80f0b0, 1 } };
+    star_t s = { "Home", "Yellow sun", 0xffe08a, 0, 0, 1, 0, 0, -1, -1, 0 };
+    if (!sx && !sy) return s;
+    uint32_t h = (S.seed + 1) * 0x9E3779B1u ^ (uint32_t)(sx + 1000) * 0x85EBCA77u ^ (uint32_t)(sy + 1000) * 0xC2B2AE3Du;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
+    dice = s.seed = h; roll(2);
+    name_it(s.name);
+    const int t = roll(9); s.about = T[t].s; s.rgb = T[t].rgb; s.size = T[t].size;
+    s.x = sx + (roll(61) - 30) / 100.f; s.y = sy + (roll(61) - 30) / 100.f;
+    const int ax = sx < 0 ? -sx : sx, ay = sy < 0 ? -sy : sy;
+    s.out = ax > ay ? ax : ay;
+    s.danger = 1 + s.out / 3 + roll(2); if (s.danger > 5) s.danger = 5;
+    s.cheap = roll(GOODS); do s.dear = roll(GOODS); while (s.dear == s.cheap);
+    return s;
+}
+void arrive_at_star(void)
+{
+    SUN = star_at(S.sx, S.sy);
+    if (!S.sx && !S.sy) { memcpy(WORLD, HOME, sizeof WORLD); worlds = WORLDS; return; }
+    static const struct { const char *about[3]; int8_t makes[GOODS]; uint8_t hue, wide, air; } K[KINDS] = { // hue: in 256 parts, and how far it may be off
+        [GARDEN] = { { "Green hills", "Wide farmland", "Quiet forests" }, { 1, 2, -1, 0, -2, 0 }, 64, 40, 18 },
+        [LAVA] = { { "Rivers of fire", "Smelters and ash", "Burning ground" }, { -2, -1, 2, -1, 0, 0 }, 4, 24, 18 },
+        [ICE] = { { "Frozen seas", "Endless winter", "Glacier mines" }, { 2, -2, 0, 1, 0, -1 }, 140, 30, 18 },
+        [CITY] = { { "Towers everywhere", "Busy harbors", "A billion lights" }, { -1, -1, -2, 0, 2, -2 }, 154, 50, 26 },
+        [DESERT] = { { "Dunes and bazaars", "Buried cities", "Salt flats" }, { -2, 0, 1, -2, -1, 1 }, 18, 20, 18 },
+        [JUNGLE] = { { "Glowing forests", "Giant mushrooms", "Singing vines" }, { 0, 1, -1, 2, -1, 0 }, 218, 60, 26 },
+        [GAS] = { { "Floating refinery", "Stations in the clouds", "Gas harvesters" }, { -1, -2, -2, -2, 1, -2 }, 24, 128, 18 },
+        [MOON] = { { "No questions asked", "Smugglers' den", "Old mining camp" }, { 0, -1, 0, -2, -2, 2 }, 190, 128, 0 },
+        [OCEAN] = { { "One deep ocean", "Fishing fleets", "Cities on stilts" }, { 2, 1, -2, -1, -1, 0 }, 90, 60, 26 },
+        [TEMPEST] = { { "Storms that never end", "Thunder harvesters", "Poison clouds" }, { -1, -1, 1, 1, -2, -1 }, 44, 128, 26 },
+    };
+    uint8_t slot[WORLDS], kind[KINDS];
+    for (int i = 0; i < WORLDS; i++) slot[i] = i;
+    for (int i = 0; i < KINDS; i++) kind[i] = i;
+    dice = SUN.seed ^ 0x5bd1e995; roll(2);
+    for (int i = WORLDS - 1; i > 0; i--) { const int j = roll(i + 1); const uint8_t t = slot[i]; slot[i] = slot[j]; slot[j] = t; }
+    for (int i = KINDS - 1; i > 1; i--) { const int j = 1 + roll(i); const uint8_t t = kind[i]; kind[i] = kind[j]; kind[j] = t; } // never two of a kind
+    worlds = 5 + roll(4);
+    const bool left = roll(2), up = roll(2);
+    for (int i = 0; i < worlds; i++) {
+        world_t *w = &WORLD[i]; const world_t *at = &HOME[slot[i]];
+        *w = (world_t){ .kind = kind[i + 1] };
+        bool again;
+        do { name_it(w->name); again = !strcmp(w->name, SUN.name); for (int j = 0; j < i; j++) again |= !strcmp(w->name, WORLD[j].name); } while (again);
+        w->about = K[w->kind].about[roll(3)];
+        w->x = (left ? 368 - at->x : at->x) + roll(17) - 8; w->y = (up ? 452 - at->y : at->y) + roll(13) - 6; w->r = 18 + roll(9);
+        const int wide = roll(4) ? K[w->kind].wide : 128; // now and then quite another colour
+        w->hue = K[w->kind].hue + (roll(wide * 2 + 1) - wide); w->air = K[w->kind].air;
+        w->rings = w->kind == GAS ? roll(3) > 0 : roll(9) == 0; w->lawless = w->kind == MOON;
+        w->tint = hsv(w->hue / 256.f, .5f, 1);
+        w->seed = (dice << 3) ^ (uint32_t)i * 7919 ^ SUN.seed;
+        for (int g = 0; g < GOODS; g++) { int m = K[w->kind].makes[g] + (g == SUN.cheap) - (g == SUN.dear); w->makes[g] = m > 2 ? 2 : m < -2 ? -2 : m; }
+    }
+}
+static float steps_to(int sx, int sy) { const star_t s = star_at(sx, sy); return hypotf(s.x - SUN.x, s.y - SUN.y); }
+bool in_reach(int sx, int sy)
+{
+    static const float R[LEVELS] = { 1.5f, 2, 2.5f, 3.2f };
+    const int dx = sx - S.sx, dy = sy - S.sy;
+    if ((!dx && !dy) || sx < -120 || sx > 120 || sy < -120 || sy > 120) return false;
+    return (dx * dx <= 1 && dy * dy <= 1) || steps_to(sx, sy) <= R[part(ENGINE)];
+}
+int days_to_star(int sx, int sy)
+{
+    static const uint8_t V[LEVELS] = { 100, 75, 55, 40 };
+    const int d = (int)(steps_to(sx, sy) * 2.4f * V[part(ENGINE)] * SHIP[S.ship].days / 10000 + .5f);
+    return d < 1 ? 1 : d;
+}
+int fuel_to_star(int sx, int sy) { const int f = 60 + (int)(steps_to(sx, sy) * 90); return f < S.credits ? f : S.credits; }
+int jump(int sx, int sy)
+{
+    S.credits -= fuel_to_star(sx, sy);
+    S.day += days_to_star(sx, sy);
+    S.sx = sx; S.sy = sy;
+    memset(S.push, 0x88, sizeof S.push);
+    arrive_at_star();
+    S.world = hash(5000, S.day, 0) % worlds;
+    if (SUN.out <= S.record) return 0;
+    S.record = SUN.out;
+    const int prize = 250 * SUN.out;
+    S.credits += prize;
+    return prize;
+}
+int trouble(void) { return (S.day < 60 ? S.day : 60) + SUN.out * 5; }
+
 void game_new(uint8_t seed)
 {
     const int32_t best = S.best;
@@ -49,17 +157,25 @@ void game_new(uint8_t seed)
     S.mark = SAVE_MARK; S.seed = seed; S.best = best; S.flags = STARTED | seen;
     S.credits = START_CREDITS; S.loan = LOAN; S.hull = HULL; S.world = VERDA;
     memset(S.push, 0x88, sizeof S.push);
+    arrive_at_star();
 }
-bool game_load(const void *data, size_t n)
+static bool load(const void *data, size_t n)
 {
     save_t s;
-    if (n != sizeof s && n != OLD_SAVE) return false;
+    if (n != sizeof s && n != OLD_SAVE && n != OLD_SAVE2) return false;
     memset(&s, 0, sizeof s);
     memcpy(&s, data, n);
     if (s.mark != SAVE_MARK || s.world >= WORLDS || s.hull > HULL || s.credits < 0 || s.credits > MOST || s.best < 0 || s.ship >= SHIPS) return false;
     S = s;
-    if (cargo_count() > hold_size()) { memset(&S, 0, sizeof S); return false; }
-    return true;
+    arrive_at_star();
+    return S.world < worlds && cargo_count() <= hold_size();
+}
+bool game_load(const void *data, size_t n)
+{
+    if (load(data, n)) return true;
+    memset(&S, 0, sizeof S);
+    arrive_at_star();
+    return false;
 }
 
 int part(int p) { return S.parts >> p * 2 & 3; }
@@ -77,10 +193,10 @@ static news_t news_on(int slot, int day)
 {
     const int t = day + slot * (TERM / 2 + 1), term = t / TERM;
     const uint32_t h = hash(1000 + slot, term, 0);
-    const int k = h % 12, w = (h >> 8) % WORLDS;
+    const int k = h % 12, w = (h >> 8) % worlds;
     news_t n = { term > 0 || slot, w, STORY[k].good, STORY[k].dear, STORY[k].what, TERM - t % TERM };
     const int m = WORLD[w].makes[n.good];
-    if (n.dear ? m > 0 : m < 0) n.world = (w + 3) % WORLDS; // no drought on the ice world, mostly
+    if (n.dear ? m > 0 : m < 0) n.world = (w + 3) % worlds; // no drought on the ice world, mostly
     return n;
 }
 news_t news(int slot) { return news_on(slot, S.day); }
@@ -93,7 +209,8 @@ static float told(int w, int g, int day)
 static float there(int w, int g) // what it costs there, against what is usual everywhere
 {
     static const float F[5] = { 1.32f, 1.15f, 1, .87f, .76f };
-    return F[WORLD[w].makes[g] + 2];
+    const float f = F[WORLD[w].makes[g] + 2], far = SUN.out < 8 ? SUN.out : 8;
+    return (1 + (f - 1) * (1 + .1f * far)) * (g == SUN.cheap ? .85f : g == SUN.dear ? 1.25f : 1); // far from home, the differences are larger
 }
 static float level(int w, int g) // without what trading did
 {
@@ -209,10 +326,10 @@ int meets(int w)
     const uint32_t h = hash(2000 + S.world, w, S.day);
     const float u = unit(h), v = unit(hash(3000, w, S.day));
     if (S.day < 3) return CALM; // the first trips are quiet
-    if (S.cargo[RELICS] && v < .3f && w != KNOT) return PATROL;
+    if (S.cargo[RELICS] && v < .3f && !WORLD[w].lawless) return PATROL;
     int load = 0;
     for (int i = 0; i < GOODS; i++) load += S.cargo[i] * usual(i);
-    return u < .12f + (load > 3000 ? .08f : 0) + (load > 15000 ? .06f : 0) + (w == KNOT || S.world == KNOT ? .1f : 0) ? PIRATES : CALM;
+    return u < .12f + (load > 3000 ? .08f : 0) + (load > 15000 ? .06f : 0) + (WORLD[w].lawless || WORLD[S.world].lawless ? .1f : 0) + .035f * SUN.danger ? PIRATES : CALM;
 }
 void travel(int w)
 {
@@ -233,7 +350,7 @@ int tribute(int who)
     if (who == PATROL) return S.cargo[RELICS] * usual(RELICS) / 4;
     return 60 + load / 8 + S.credits / 20;
 }
-int loot(void) { return 150 + S.day * 12 + hash(4000, S.day, S.world) % 200; }
+int loot(void) { return 150 + trouble() * 12 + hash(4000, S.day, S.world) % 200; }
 float guns(void) { static const float V[LEVELS] = { .042f, .062f, .09f, .13f }; return V[part(GUNS)] * SHIP[S.ship].guns / 100; }
 int find_cargo(int g, int n)
 {

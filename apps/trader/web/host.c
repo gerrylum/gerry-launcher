@@ -76,6 +76,8 @@ void OUT(tilt)(float x, float y) { env.tilt[0] = x; env.tilt[1] = y; }
 void *OUT(state)(void) { return &S; } // the game's own state, for tests
 #ifdef TESTS
 void test_page(int p, int a);
+void test_star(int x, int y);
+void OUT(star)(int x, int y) { test_star(x, y); }
 void OUT(test)(int p, int a) { test_page(p, a); }
 #endif
 static int16_t pcm[2048];

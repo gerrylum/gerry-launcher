@@ -1,23 +1,31 @@
-// Lets simple traders play many games, to see whether the loan can be paid in time. cc -I.. balance.c ../game.c -o /tmp/balance && /tmp/balance
+// Lets simple traders play many games, to see whether the loan can be paid in time. cc -I.. balance.c ../game.c -lm -o /tmp/balance && /tmp/balance
 #include "../game.h"
 #include <stdio.h>
 #include <stdlib.h>
 // skill 3: like 2, and changes to a larger ship
 // skill 0: buys anything that goes for more at a random world. 1: picks the best single trip from what is usual there. 2: also fills the hold and buys parts
 static int ships;
+static int from_out = -1, last_day = DAYS, jumps; // for the stars further out: start there without a loan
 static int play(int seed, int skill, int *paid_on)
 {
     game_new(seed); S.best = 0; srand(seed * 31 + skill);
+    if (from_out >= 0) { S.sx = from_out; arrive_at_star(); S.world = 0; S.loan = 0; S.day = 60; S.credits = 10000; S.parts = 0x15; S.record = from_out; }
     *paid_on = 0;
-    for (int trips = 0; S.day <= DAYS && trips < 200; trips++) {
+    for (int trips = 0; S.day <= last_day && trips < 200; trips++) {
         int keep[GOODS] = { 0 };
         for (int g = 0; g < GOODS; g++) if (S.cargo[g]) { if (!keep[g]) trade(g, -S.cargo[g]); }
         if (S.hull < 60) repair();
         if (pay_loan()) { *paid_on = S.day; break; }
         if (skill >= 2) { static const int P[] = { HOLD, ENGINE, HOLD, SHIELD }; for (int i = 0; i < 4; i++) { const int l = part(P[i]) + 1; if (l < 3 && S.credits > part_cost(P[i]) * 2 && S.day < 45) buy_part(P[i]); } }
         if (skill == 3 && S.day < 35 && S.ship == SPARROW && S.credits > ship_price(MULE) + 3000 && buy_ship(MULE)) ships++;
-        int to = rand() % WORLDS, good = -1; float best = 0;
-        for (int w = 0; w < WORLDS; w++) {
+        if (skill == 4 && trips % 6 == 5) { // jumps on, with a hold full of what is wanted there
+            int bx = 1, by = 0, bg = -1; float most = 0;
+            for (int dx = -1; dx < 2; dx++) for (int dy = -1; dy < 2; dy++) if (dx || dy) { const star_t s = star_at(S.sx + dx, S.sy + dy); if (s.out < SUN.out || s.dear < 0) continue; const float q = (float)usual(s.dear) * 1.4f / price(S.world, s.dear) + s.out * .01f; if (q > most) most = q, bx = dx, by = dy, bg = s.dear; }
+            if (bg >= 0) trade(bg, most_to_buy(bg));
+            jump(S.sx + bx, S.sy + by); jumps++; travel(S.world); continue;
+        }
+        int to = rand() % worlds, good = -1; float best = 0;
+        for (int w = 0; w < worlds; w++) {
             if (w == S.world || (!skill && w != to)) continue;
             for (int g = 0; g < GOODS; g++) {
                 if (!skill && rand() % 2) continue;
@@ -28,7 +36,7 @@ static int play(int seed, int skill, int *paid_on)
                 if (gain > best) best = gain, good = g, to = w;
             }
         }
-        if (to == S.world) to = (to + 1) % WORLDS;
+        if (to == S.world) to = (to + 1) % worlds;
         if (good >= 0) trade(good, most_to_buy(good));
         if (skill >= 2) for (int g = GOODS - 1; g >= 0; g--) if (WORLD[to].makes[g] < 0 && WORLD[S.world].makes[g] >= 0 && price(S.world, g) < usual(g) * 1.1f) trade(g, most_to_buy(g));
         const int who = meets(to);
@@ -52,11 +60,14 @@ static int churn(void) // trades back and forth on one world. It must never pay
 int main(void)
 {
     printf("most won by trading in one place: %d\n", churn());
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 5; k++) {
         int won = 0, days = 0, low = 1 << 30, high = -low; long sum = 0;
         for (int s = 0; s < 256; s++) { int d, w = play(s, k, &d); if (d) won++, days += d; sum += w; if (w < low) low = w; if (w > high) high = w; }
         printf("skill %d: %d%% paid, on day %d on average. Worth at the end %ld (%d to %d)\n", k, won * 100 / 256, won ? days / won : 0, sum / 256, low, high);
     }
     printf("larger ships bought: %d\n", ships);
+    printf("jumps: %d\n", jumps);
+    last_day = 90;
+    for (from_out = 0; from_out < 21; from_out += from_out < 4 ? 1 : 4) { long sum = 0, low = 1 << 30; for (int s = 0; s < 128; s++) { int d; const int was = (game_new(s), 0); const long w = play(s, 2, &d) - was; sum += w; if (w < low) low = w; } printf("30 days of trading %2d jumps out, from 10000 and some parts: worth %ld on average, %ld at worst\n", from_out, sum / 128, low); }
     return 0;
 }

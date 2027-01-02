@@ -16,13 +16,17 @@ enum { CALM, PIRATES, PATROL }; // who waits on the way
 #define MOST 999999999
 
 typedef struct { const char *name; uint32_t base; } good_t;
-typedef struct { const char *name, *about; int16_t x, y; uint8_t r; uint32_t tint; int8_t makes[GOODS]; } world_t; // makes: 2 a lot of it, so that it is cheap, 0 usual, -2 badly needed
+enum { DRAWN, GARDEN, LAVA, ICE, CITY, DESERT, JUNGLE, GAS, MOON, OCEAN, TEMPEST, KINDS }; // of worlds. Drawn: one of the eight at home, its picture is in trader.bin
+typedef struct { char name[12]; const char *about; int16_t x, y; uint8_t r; uint32_t tint; int8_t makes[GOODS]; /* 2 a lot of it, so that it is cheap, 0 usual, -2 badly needed */ uint8_t kind, hue, air; /* air: how thick, in hundredths */ bool rings, lawless; uint32_t seed; } world_t;
+typedef struct { char name[12]; const char *about; uint32_t rgb; float x, y, size; int out, danger; /* 0 to 5 */ int cheap, dear; /* goods, or -1 */ uint32_t seed; } star_t; // x, y: in steps from home. out: jumps from home
 typedef struct { const char *name; const char *does[LEVELS]; /* not for the hold */ uint32_t cost[LEVELS]; } part_t;
 typedef struct { const char *name, *about; int32_t cost; uint8_t hold[LEVELS]; uint8_t days, harm, guns, agile, girth, parts; } ship_t; // from days on all in hundredths: time for a trip, damage taken, damage done, how quickly it turns, how wide it is, what its parts cost
 enum { SPARROW, DART, MULE, WARDEN, NOVA, SHIPS };
 extern const ship_t SHIP[SHIPS];
 extern const good_t GOOD[GOODS];
-extern const world_t WORLD[WORLDS];
+extern world_t WORLD[WORLDS];   // the ones around this star
+extern int worlds;              // how many there are
+extern star_t SUN;              // and the star itself
 extern const part_t PART[PARTS];
 
 typedef struct __attribute__((packed)) { // all that is saved. At most APP_SAVED bytes
@@ -36,8 +40,11 @@ typedef struct __attribute__((packed)) { // all that is saved. At most APP_SAVED
     uint8_t flags;
     int32_t best;
     uint8_t ship;                  // new in version 2. Before, there was only the first
+    int8_t sx, sy;                 // new in version 3: which star, in steps from home
+    uint8_t record;                // the most jumps from home so far
 } save_t;
 #define OLD_SAVE 60
+#define OLD_SAVE2 61
 _Static_assert(sizeof(save_t) <= 64, "too much to save");
 enum { STARTED = 1, WON = 2, LOST = 4, SEEN_TRADE = 8, SEEN_FLY = 16 };
 #define SAVE_MARK 0x51
@@ -47,6 +54,14 @@ typedef struct { bool on; int world, good; bool dear; const char *what; int left
 
 void game_new(uint8_t seed);
 bool game_load(const void *data, size_t n);
+uint32_t hsv(float h, float s, float v); // h from 0 to 1, and round again
+star_t star_at(int sx, int sy);
+void arrive_at_star(void);            // makes the worlds around the star in S
+int days_to_star(int sx, int sy);
+int fuel_to_star(int sx, int sy);
+bool in_reach(int sx, int sy);        // of the engine. The stars next to this one always are
+int jump(int sx, int sy);             // returns what is paid for having been the first this far out
+int trouble(void);                    // days and distance together make everything harder, and worth more
 int part(int p);
 int hold_size(void);
 int cargo_count(void);

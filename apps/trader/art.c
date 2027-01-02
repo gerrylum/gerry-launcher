@@ -35,7 +35,7 @@ bool art_memory(void *mem, size_t n)
 {
     sky = 0;
     sky_key = 1;
-    if (!mem) return false;
+    if (!mem) { worlds_memory(0); return false; }
     if (!ROOT[512]) {
         for (int i = 0; i <= 1024; i++) ASIN[i] = (uint8_t)(asinf(i / 512.f - 1) / 3.14159265f * 255 + 127.5f);
         for (int i = 0; i <= 512; i++) ROOT[i] = (uint8_t)(sqrtf(i / 512.f) * 255 + .5f);
@@ -46,7 +46,9 @@ bool art_memory(void *mem, size_t n)
     depth = (uint16_t *)p; p += SHIP_W * SHIP_H * 8;
     done = p; p += SHIP_W * SHIP_H * 3;
     all = true;
-    return (size_t)(p - (uint8_t *)mem) <= n;
+    if ((size_t)(p - (uint8_t *)mem) + worlds_need() > n) return false;
+    worlds_memory(p);
+    return true;
 }
 static inline uint16_t pack(int r, int g, int b, int q) // q 0 to 15 spreads what 16 bits cannot show
 {
@@ -108,7 +110,7 @@ static thing_t *put(int what, float x0, float y0, float x1, float y1)
 #define HALO 1.16f
 void art_ball(int world, float x, float y, float r, float turn, float lx, float ly, bool moves)
 {
-    const float w = world == GOLIATH ? r * RINGS : r * HALO, h = r * HALO;
+    const float w = WORLD[world].rings ? r * RINGS : r * HALO, h = r * HALO;
     thing_t *t = put(BALL, x - w - 1, y - h - 1, x + w + 1, y + h + 1);
     if (!t) return;
     t->a = world; t->x = x; t->y = y; t->r = r; t->s = lx; t->t = ly; t->u = turn - floorf(turn); t->moves = moves;
@@ -320,13 +322,16 @@ void art_ship(int kind, int parts, float x, float y, float size, float roll, flo
 /* ---------- drawing, on both cores at once ---------- */
 static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t c)
 {
-    const uint8_t *pal = art + AT_WORLDS + t->a * (2048 + TEX_W * TEX_H), *tex = pal + 2048;
+    look_t look;
+    worlds_look(t->a, &look);
+    const uint8_t *pal = look.pal, *tex = look.tex;
+    const int tw = look.w, th = look.h;
     const float R = t->r, i_ = 1 / R, lx = t->s, ly = t->t, lz = sqrtf(MAX(.02f, 1 - lx * lx - ly * ly));
-    const bool rings = t->a == GOLIATH;
+    const bool rings = WORLD[t->a].rings;
     const float ang = rings ? -.34f : -.2f - .05f * t->a, ca = cosf(ang), sa = sinf(ang);
     const uint32_t air = WORLD[t->a].tint;
-    const int ar = R_(air), ag = G_(air), ab = B_(air), shift = (int)(t->u * TEX_W * 256);
-    const float thick = t->a == KNOT ? .02f : t->a == NOVUM || t->a == LUMEN ? .26f : .18f, out2 = HALO * HALO;
+    const int ar = R_(air), ag = G_(air), ab = B_(air), shift = (int)(t->u * tw * 256);
+    const float thick = WORLD[t->a].air / 100.f, out2 = HALO * HALO;
     for (int y = c.y0; y < c.y1; y++) {
         const float dy = (y + .5f - t->y) * i_, dy2 = dy * dy;
         uint16_t *o = px + y * stride;
@@ -351,7 +356,7 @@ static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t
                 }
             }
             if (cover <= 0 || r2 >= 1.0f) {
-                if (r2 < out2 && t->a != KNOT) { // the air shines a little past the edge
+                if (r2 < out2 && WORLD[t->a].air) { // the air shines a little past the edge
                     const float e = (HALO * HALO - r2) / (HALO * HALO - 1), l = dx * lx + dy * ly + .3f;
                     if (l > 0) { const int k = (int)(e * e * MIN(l, 1) * 110); o[x] = add(o[x], ar * k >> 8, ag * k >> 8, ab * k >> 8, q); }
                 }
@@ -362,16 +367,16 @@ static APP_HOT void draw_ball(const thing_t *t, uint16_t *px, int stride, rect_t
             const int cl = ROOT[(int)((1 - MIN(v * v, 1)) * 512)];
             const float w = u * 255.f / (cl ? cl : 1);
             const int lon = ASIN[(int)(CLAMP(w, -1, 1) * 512) + 512], lat = ASIN[(int)(CLAMP(v, -1, 1) * 512) + 512];
-            int tu = ((lon * (TEX_W / 2) + q * 14 + shift) >> 8), tv = (lat * TEX_H + q * 14) >> 8;
-            if (tu >= TEX_W) tu -= TEX_W;
-            if (tu >= TEX_W) tu -= TEX_W;
-            if (tv >= TEX_H) tv = TEX_H - 1;
-            const uint8_t *p = pal + tex[tv * TEX_W + tu] * 8;
+            int tu = ((lon * (tw / 2) + q * 14 + shift) >> 8), tv = (lat * th + q * 14) >> 8;
+            if (tu >= tw) tu -= tw;
+            if (tu >= tw) tu -= tw;
+            if (tv >= th) tv = th - 1;
+            const uint8_t *p = pal + tex[tv * tw + tu] * 8;
             float l = dx * lx + dy * ly + z * lz;
             l = l * 1.25f + .06f; l = l < 0 ? 0 : l > 1 ? 1 : l;
             const int s = (int)(l * (.5f + .5f * z) * 285) + 6, n = (int)((1 - l) * 256);
             const float rim = 1 - z, a = rim * rim * (thick + rim * .6f) * (l + .04f);
-            const int k = t->a == KNOT ? 0 : (int)(a * 256);
+            const int k = !WORLD[t->a].air ? 0 : (int)(a * 256);
             int cr = (p[0] * s >> 8) + (p[4] * n >> 8) + (ar * k >> 8), cg = (p[1] * s >> 8) + (p[5] * n >> 8) + (ag * k >> 8), cb = (p[2] * s >> 8) + (p[6] * n >> 8) + (ab * k >> 8);
             if (ring > 0) { const int f = 256 - ring; cr = (cr * f + rr * ring) >> 8; cg = (cg * f + rr * 220 / 256 * ring) >> 8; cb = (cb * f + rr * 170 / 256 * ring) >> 8; }
             if (cover < 1) { const int f = (int)(cover * 256), g = 256 - f; const uint16_t b = o[x]; cr = (cr * f + (b >> 11 << 3) * g) >> 8; cg = (cg * f + (b >> 5 & 63) * 4 * g) >> 8; cb = (cb * f + (b & 31) * 8 * g) >> 8; }
