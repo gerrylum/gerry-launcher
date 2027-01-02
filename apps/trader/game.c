@@ -13,10 +13,17 @@ const world_t WORLD[WORLDS] = {
     { "The Knot", "No questions asked", 68, 362, 18, 0xc9a2ff, { 0, -1,  0, -2, -2,  2 } },
 };
 const part_t PART[PARTS] = {
-    { "Hold",   { "20 crates", "35 crates", "55 crates", "80 crates" }, { 0, 1500, 5000, 14000 } },
+    { "Hold",   { 0 }, { 0, 1500, 5000, 14000 } },
     { "Engine", { "Slow", "Quick", "Fast", "Blazing" }, { 0, 2000, 6000, 15000 } },
     { "Shield", { "Thin", "Good", "Strong", "Mighty" }, { 0, 1200, 3500, 9000 } },
     { "Guns",   { "Light", "Twin", "Heavy", "Fierce" }, { 0, 1000, 3000, 8000 } },
+};
+const ship_t SHIP[SHIPS] = {
+    { "Sparrow", "Small and honest",     2000, { 20, 35, 55, 80 },   100, 100, 100, 100, 100, 100 },
+    { "Dart",    "Fast and nimble",      6000, { 15, 26, 40, 60 },    65, 110, 110, 160,  78, 110 },
+    { "Mule",    "Room for everything",  7500, { 45, 70, 105, 150 }, 125,  80,  80,  70, 122, 150 },
+    { "Warden",  "Built to fight",      18000, { 32, 50, 75, 110 },   90,  52, 190, 115, 105, 170 },
+    { "Nova",    "The best there is",   60000, { 65, 100, 145, 200 }, 55,  50, 180, 145, 108, 250 },
 };
 save_t S;
 
@@ -46,16 +53,17 @@ void game_new(uint8_t seed)
 bool game_load(const void *data, size_t n)
 {
     save_t s;
-    if (n != sizeof s) return false;
+    if (n != sizeof s && n != OLD_SAVE) return false;
+    memset(&s, 0, sizeof s);
     memcpy(&s, data, n);
-    if (s.mark != SAVE_MARK || s.world >= WORLDS || s.hull > HULL || s.credits < 0 || s.credits > MOST || s.best < 0) return false;
+    if (s.mark != SAVE_MARK || s.world >= WORLDS || s.hull > HULL || s.credits < 0 || s.credits > MOST || s.best < 0 || s.ship >= SHIPS) return false;
     S = s;
     if (cargo_count() > hold_size()) { memset(&S, 0, sizeof S); return false; }
     return true;
 }
 
 int part(int p) { return S.parts >> p * 2 & 3; }
-int hold_size(void) { static const uint8_t H[LEVELS] = { 20, 35, 55, 80 }; return H[part(HOLD)]; }
+int hold_size(void) { return SHIP[S.ship].hold[part(HOLD)]; }
 int cargo_count(void) { int n = 0; for (int i = 0; i < GOODS; i++) n += S.cargo[i]; return n; }
 int usual(int g) { return GOOD[g].base; }
 
@@ -136,6 +144,21 @@ void trade(int g, int n)
 }
 
 /* ---------- the ship ---------- */
+int part_cost(int p) { const int l = part(p) + 1; return l < LEVELS ? PART[p].cost[l] * SHIP[S.ship].parts / 100 : 0; }
+int ship_value(void)
+{
+    int all = SHIP[S.ship].cost;
+    for (int p = 0; p < PARTS; p++) for (int l = 1; l <= part(p); l++) all += PART[p].cost[l] * SHIP[S.ship].parts / 100;
+    return all / 2;
+}
+int ship_price(int k) { return SHIP[k].cost - ship_value(); }
+bool buy_ship(int k)
+{
+    if (k == S.ship || ship_price(k) > S.credits || cargo_count() > SHIP[k].hold[0]) return false;
+    S.credits -= ship_price(k);
+    S.ship = k; S.parts = 0; S.hull = HULL;
+    return true;
+}
 int repair_cost(void) { return (HULL - S.hull) * (4 + 3 * part(SHIELD)); }
 void repair(void)
 {
@@ -147,8 +170,8 @@ void repair(void)
 bool buy_part(int p)
 {
     const int l = part(p) + 1;
-    if (l >= LEVELS || S.credits < (int)PART[p].cost[l]) return false;
-    S.credits -= PART[p].cost[l];
+    if (l >= LEVELS || S.credits < part_cost(p)) return false;
+    S.credits -= part_cost(p);
     S.parts += 1 << p * 2;
     return true;
 }
@@ -160,7 +183,7 @@ bool pay_loan(void)
 }
 int worth(void)
 {
-    int sum = S.credits - S.loan;
+    int sum = S.credits - S.loan + ship_value();
     for (int i = 0; i < GOODS; i++) sum += S.cargo[i] * usual(i);
     return sum;
 }
@@ -176,7 +199,7 @@ static int far(int w) // in hundredths of a day with the first engine
 int days_to(int w)
 {
     static const uint8_t V[LEVELS] = { 100, 75, 55, 40 };
-    const int d = (far(w) * V[part(ENGINE)] + 5000) / 10000;
+    const int d = (far(w) * V[part(ENGINE)] * SHIP[S.ship].days / 100 + 5000) / 10000;
     return d < 1 ? 1 : d;
 }
 int fuel_to(int w) { const int f = 10 + far(w) / 8; return f < S.credits ? f : S.credits; } // never so much that a poor trader is stuck
@@ -211,10 +234,18 @@ int tribute(int who)
     return 60 + load / 8 + S.credits / 20;
 }
 int loot(void) { return 150 + S.day * 12 + hash(4000, S.day, S.world) % 200; }
+float guns(void) { static const float V[LEVELS] = { .042f, .062f, .09f, .13f }; return V[part(GUNS)] * SHIP[S.ship].guns / 100; }
+int find_cargo(int g, int n)
+{
+    const int room = hold_size() - cargo_count();
+    if (n > room) n = room;
+    if (n > 0) { S.paid[g] = S.paid[g] * S.cargo[g] / (S.cargo[g] + n); S.cargo[g] += n; }
+    return n;
+}
 bool hurt(int n)
 {
     static const uint8_t V[LEVELS] = { 100, 70, 50, 34 };
-    n = (n * V[part(SHIELD)] + 50) / 100;
+    n = (n * V[part(SHIELD)] * SHIP[S.ship].harm / 100 + 50) / 100;
     S.hull = S.hull > n ? S.hull - n : 0;
     return !S.hull;
 }

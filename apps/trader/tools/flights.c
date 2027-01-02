@@ -2,13 +2,17 @@
 #include <math.h>
 #include <stdio.h>
 #include "../flight.c"
-void art_ball(int a, float b, float c, float d, float e, float f, float g, bool h) {} void art_rock(int a, float b, float c, float d, float e, float f) {} void art_glow(float a, float b, float c, uint32_t d, float e) {} void art_line(float a, float b, float c, float d, float e, uint32_t f, float g) {} void art_ship(int a, float b, float c, float d, float e, float f, float g, float h) {}
+void art_ball(int a, float b, float c, float d, float e, float f, float g, bool h) {} void art_rock(int a, float b, float c, float d, float e, float f, uint32_t g) {} void art_glow(float a, float b, float c, uint32_t d, float e) {} void art_line(float a, float b, float c, float d, float e, uint32_t f, float g) {} uint32_t art_look; void art_ship(int a, int z, float b, float c, float d, float e, float f, float g, float h) {}
 static void pilot(float skill) // looks at what comes, moves as fast as a finger
 {
     float bx = x, by = y, best = 1e9f;
     for (float X = -1.6f; X < 1.7f; X += .4f) for (float Y = -1.8f; Y < 1.9f; Y += .4f) {
         float bad = hypotf(X - x, Y - y) * .15f;
-        for (int i = 0; i < LEN(rock); i++) if (rock[i].used && rock[i].z > SHIP_Z && rock[i].z < 16) { const float d = hypotf(rock[i].x - X, rock[i].y - Y) - rock[i].size * .8f - .4f; if (d < 0) bad += 3 + 20 / rock[i].z; }
+        for (int i = 0; i < LEN(obj); i++) if (obj[i].used && obj[i].z > SHIP_Z && obj[i].z < 16) {
+            const obj_t *o = &obj[i]; const float T = (o->z - SHIP_Z) / boost / (o->what == COMET ? 1.25f : 1), ox = o->x + o->vx * T, oy = o->y + o->vy * T, a = o->turn + o->spin * T * 6.28f;
+            const float d = o->what == GATE ? 1 : o->what == NET ? fabsf(-(X - ox) * sinf(a) + (Y - oy) * cosf(a)) - .5f : hypotf(ox - X, oy - Y) - o->size * .8f - .42f;
+            if (o->what == GATE) bad += hypotf(ox - X, oy - Y) * .6f; else if (d < 0) bad += 3 + 20 / o->z;
+        }
         for (int i = 0; i < LEN(bolt); i++) if (bolt[i].life > 0 && !bolt[i].mine && hypotf(bolt[i].x + bolt[i].vx * (SHIP_Z - bolt[i].z) / bolt[i].vz - X, bolt[i].y + bolt[i].vy * (SHIP_Z - bolt[i].z) / bolt[i].vz - Y) < .6f) bad += 3;
         if (F.kind == FIGHT) bad += hypotf(X - foex, Y - foey) * 1.2f;
         for (int i = 0; i < LEN(can); i++) if (can[i].used && can[i].z > SHIP_Z && can[i].z < 14) bad += hypotf(X - can[i].x, Y - can[i].y) * .5f;
@@ -17,12 +21,21 @@ static void pilot(float skill) // looks at what comes, moves as fast as a finger
     const float d = hypotf(bx - px, by - py), k = d > 0 ? fminf(1, skill / 60 / d) : 0;
     flight_steer((bx - px) * k / .0155f, (by - py) * k / .0155f);
 }
+static void fly(const char *name, int day, int kind, int only, int ship, float speed)
+{
+    int dead = 0, beaten = 0, clean = 0, two = 0, n = 100; float hull = 0, found = 0, lost = 0, t = 0;
+    for (int s = 0; s < n; s++) {
+        game_new(s); S.day = day; S.cargo[1] = 15; S.ship = ship; pirate_make(s * 77); flight_start(kind, s % 8, RAIDER, s * 7919);
+        if (only >= 0) { F.nplan = 2; F.plan[0] = F.plan[1] = only; F.last = 14; }
+        while (!F.over) { if (speed) pilot(speed); flight_step(1 / 60.f, 0, 0); }
+        dead += F.dead; clean += !F.hits; two += F.hits <= 2; beaten += F.beaten; hull += HULL - S.hull; found += F.found; lost += F.lost; t += F.t;
+    }
+    printf("day %2d %-14s %-7s %-13s: %3.0f%% of the hull, lost %3d%%, beaten %3d%%, found %3.0f, crates lost %4.1f, %2.0f s, no hit %3d%%, up to two %3d%%\n", day, name, SHIP[ship].name, speed ? speed > 3 ? "quick finger" : "slow finger" : "nobody steers", hull / n, dead * 100 / n, beaten * 100 / n, found / n, lost / n, t / n, clean * 100 / n, two * 100 / n);
+}
 int main(void)
 {
-    static const char *const N[] = { "trip", "fight", "chase" }; static const float K[] = { 0, 2, 5 };
-    for (int day = 3; day < 60; day += 25) for (int kind = 0; kind < 3; kind++) for (int k = 0; k < 3; k++) for (int p = 0; p < 2; p++) {
-        int dead = 0, beaten = 0; float hull = 0, found = 0, lost = 0, t = 0;
-        for (int s = 0; s < 200; s++) { game_new(s); S.day = day; S.cargo[1] = 20; S.parts = p * 0xA8 /* two better parts */; flight_start(kind, s % 8, RAIDER); while (!F.over) { if (k) pilot(K[k]); flight_step(1 / 120.f, 0, 0); } dead += F.dead; beaten += F.beaten; hull += HULL - S.hull; found += F.found; lost += F.lost; t += F.t; }
-        printf("day %2d %-5s %s, %s: %3.0f%% of the hull, lost %3d%%, beaten %3d%%, found %3.0f, crates lost %4.1f, %2.0f s\n", day, N[kind], (const char *[]){ "nobody steers", "slow finger  ", "quick finger " }[k], p ? "better ship" : "first ship ", hull / 200, dead / 2, beaten / 2, found / 200, lost / 200, t / 200);
-    }
+    for (int k = 0; k < STRETCHES; k++) { fly(STRETCH[k], 5, TRIP, k, 0, 0); fly(STRETCH[k], 5, TRIP, k, 0, 2.5f); fly(STRETCH[k], 50, TRIP, k, 0, 2.5f); }
+    for (int i = 0; i < SHIPS; i++) { fly("any trip", 20, TRIP, -1, i, 2.5f); fly("pirates", 20, FIGHT, -1, i, 2.5f); fly("running", 20, CHASE, -1, i, 2.5f); }
+    fly("any trip", 20, TRIP, -1, 0, 5); fly("race", 20, RACE, -1, 0, 5); fly("race", 20, RACE, -1, 1, 5);
+    return 0;
 }

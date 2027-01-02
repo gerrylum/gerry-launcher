@@ -71,6 +71,7 @@ const page = () => {
     SHIP: x => { fill(x, '#fff', P('M50 6C60 20 64 36 64 52L88 74V84L62 78L58 90H42L38 78L12 84V74L36 52C36 36 40 20 50 6Z')); x.globalCompositeOperation = 'destination-out'; fill(x, '#fff', P('M50 30A7 11 0 1 1 49.9 30Z')); },
     MAP: x => { x.beginPath(); x.arc(50, 50, 22, 0, 7); x.fillStyle = '#fff'; x.fill(); x.save(); x.translate(50, 50); x.rotate(-.45); x.lineWidth = 7; x.strokeStyle = '#fff'; x.beginPath(); x.ellipse(0, 0, 43, 14, 0, -.55, Math.PI + .55); x.stroke(); x.restore(); },
     BACK: x => line(x, 'M62 18L30 50L62 82', 10),
+    NEXT: x => line(x, 'M38 18L70 50L38 82', 10),
     UP: x => fill(x, '#fff', P('M50 20L86 76H14Z')), DOWN: x => fill(x, '#fff', P('M50 80L86 24H14Z')),
   };
   const draw = (f, w) => { const c = cv(w * 4), x = c.getContext('2d'); x.scale(w / 25, w / 25); f(x); let s = c; while (s.width > w) { const d = cv(s.width / 2); d.getContext('2d').drawImage(s, 0, 0, d.width, d.width); s = d; } return { w, d: [...s.getContext('2d').getImageData(0, 0, w, w).data] }; };
@@ -78,7 +79,7 @@ const page = () => {
   const fonts = [[21, 600, 0], [25, 600, 0], [34, 700, 2], [52, 700, 1]].map(([size, wt, few]) => { const set = [all, big, mid][few], f = `${wt} ${size}px ${FONT}`; t.font = f; const h = Math.ceil(size * 1.36), adv = c => t.measureText(c).width;
     const G = set.map(c => { const w = Math.ceil(adv(c)) + 7, ph = [0, .5].map(x => { const k = cv(w, h).getContext('2d'); k.font = f; k.textBaseline = 'middle'; k.fillStyle = '#fff'; k.fillText(c, 3 + x, h / 2 + size * .04); return [...k.getImageData(0, 0, w, h).data].filter((_, i) => i % 4 === 3); }); let y0 = h, y1 = 0; for (const a of ph) a.forEach((v, i) => { if (v) { const y = i / w | 0; y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1); } }); if (y1 <= y0) y0 = y1 = 0; return { c: c.charCodeAt(0), w, y0, h: y1 - y0, adv: adv(c), d: ph.map(a => a.slice(y0 * w, y1 * w)) }; });
     const kern = []; for (const x of set) for (const y of set) { const k = t.measureText(x + y).width - adv(x) - adv(y); if (Math.abs(k) > .04) kern.push([x.charCodeAt(0), y.charCodeAt(0), Math.round(k * 32)]); } return { size, h, G, kern }; });
-  return { fonts, goods: [32, 56, 84].map(w => GOODS.map(f => draw(f, w))), signs: Object.entries(SIGNS).map(([k, f]) => [k, draw(f, k === 'UP' || k === 'DOWN' ? 16 : k === 'BACK' ? 28 : 40)]) };
+  return { fonts, goods: [32, 56, 84].map(w => GOODS.map(f => draw(f, w))), signs: Object.entries(SIGNS).map(([k, f]) => [k, draw(f, k === 'UP' || k === 'DOWN' ? 16 : k === 'BACK' || k === 'NEXT' ? 28 : 40)]) };
 };
 (async () => {
   const b = await chromium.launch(process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY } } : {}), p = await b.newPage({ ignoreHTTPSErrors: false }); p.on('pageerror', e => { throw e; });

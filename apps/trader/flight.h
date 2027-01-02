@@ -1,17 +1,29 @@
-// Flying from world to world: rocks to dodge, canisters to catch, and pirates to shoot at or to run from.
+// Flying from world to world. Every trip is made up as it starts: its hazards, its scenery, its pirates and what is met on the way.
 #pragma once
 #include <stdbool.h>
-enum { TRIP, FIGHT, CHASE };
+#include <stdint.h>
+enum { TRIP, FIGHT, CHASE, RACE };
+enum { DRIFT, WALLS, TRAIL, GATES, COMETS, STORM, MINES, GIANTS, NETS, STRETCHES }; // what a part of the way is like
 typedef struct {
     int kind, to, foe;       // foe: how the other ship looks
     float t, last;           // seconds, and how many there are
     int found, hits, lost;   // credits picked up, and crates that fell out
     bool over, beaten, dead;
     float foe_left;          // 1 to 0
-    struct { bool hit, catch_, shot, boom; } heard; // since the last step
+    float event_at;          // when something is met, 0 for never. The one who calls sets it to 0 afterwards
+    int plan[6], nplan, part; // the parts of the way
+    float part_since;
+    uint32_t tint[2];        // colours of the dust on this way
+    int sky;
+    struct { bool hit, catch_, shot, boom, gate; } heard; // since the last step
 } flight_t;
 extern flight_t F;
-void flight_start(int kind, int to, int foe);
+extern const char *const STRETCH[STRETCHES];
+typedef struct { char name[20]; uint32_t look; float tough, wild, pace; int guns; } pirate_t; // look: a number that the ship is made from. guns: 0 single shots, 1 pairs, 2 bursts
+extern pirate_t P;
+void pirate_make(uint32_t luck);
+void flight_start(int kind, int to, int foe, uint32_t luck);
+void flight_resume(void);                        // after something was met
 void flight_steer(float dx, float dy);           // the finger moved by so many pixels
 void flight_step(float dt, float tiltx, float tilty);
 void flight_draw(void);                          // into art's list

@@ -1,0 +1,43 @@
+t 184 380
+t 184 385
+c 9000 12 0 0 0
+e 12 1
+w 30
+s 1dart
+e 12 2
+w 30
+s 2mule
+e 12 3
+w 40
+s 3warden
+e 12 4
+w 40
+s 4nova
+t 30 30
+s 5yard
+h 4 255
+w 100
+s 5yardnova
+e 13 0
+w 40
+s 6
+e 13 1
+w 40
+s 7
+e 13 2
+w 40
+s 8
+e 13 3
+w 40
+s 9
+e 13 4
+w 40
+s 9a
+e 13 5
+w 40
+s 9b
+e 13 6
+w 40
+s 9c
+t 90 380
+s 9d

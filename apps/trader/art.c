@@ -13,7 +13,7 @@ APP_FILE(trader_bin, "trader.bin");
 #endif
 const uint8_t *art = trader_bin;
 
-enum { BALL, ROCK, GLOW, LINE, SHIP };
+enum { BALL, ROCK, GLOW, LINE, VESSEL };
 typedef struct { uint8_t what, a, moves; rect_t b; uint32_t rgb; float x, y, r, s, t, u; } thing_t;
 #define THINGS 200
 static APP_SLOW thing_t list[THINGS];
@@ -61,22 +61,24 @@ static inline uint16_t add(uint16_t p, int r, int g, int b, int q)
 #define G_(c) ((c) >> 8 & 255)
 #define B_(c) ((c) & 255)
 
-void art_sky(uint32_t tint, int seed)
+void art_sky(uint32_t tint, uint32_t other, int seed)
 {
-    if (!sky || sky_key == (tint ^ (uint32_t)seed << 24)) return;
-    sky_key = tint ^ (uint32_t)seed << 24;
+    const uint32_t key = tint * 31 ^ other * 17 ^ (uint32_t)seed << 24 ^ 5;
+    if (!sky || sky_key == key) return;
+    sky_key = key;
     const uint8_t *d = art + AT_DUST;
-    const bool fx = seed & 1, fy = seed & 2;
-    const int r = R_(tint), g = G_(tint), b = B_(tint);
-    for (int y = 0; y < SCR_H; y++) {
-        const int Y = fy ? SCR_H - 1 - y : y, j = Y >> 3, v = Y & 7;
-        const uint8_t *p = d + j * DUST_W, *q = p + DUST_W;
-        for (int x = 0; x < SCR_W; x++) {
-            const int X = fx ? SCR_W - 1 - x : x, i = X >> 3, u = X & 7;
-            const int k = ((p[i] * (8 - u) + p[i + 1] * u) * (8 - v) + (q[i] * (8 - u) + q[i + 1] * u) * v) >> 6, l = k * k >> 8;
-            const int z = BAY[(y & 3) << 2 | (x & 3)];
-            sky[y * SCR_W + x] = k < 6 ? 0 : pack((r * (k + l)) >> 11, (g * (k + l)) >> 11, (b * (k + l) + 40 * l) >> 11, z);
+    const int c[6] = { R_(tint), G_(tint), B_(tint), R_(other), G_(other), B_(other) };
+    for (int y = 0; y < SCR_H; y++) for (int x = 0; x < SCR_W; x++) {
+        int k[2], z = BAY[(y & 3) << 2 | (x & 3)], sum[3] = { 0, 0, 0 };
+        for (int n = 0; n < (other ? 2 : 1); n++) { // the same cloud, turned over in two ways
+            const int s = n ? (seed >> 2) + (((seed >> 2 ^ seed) & 3) == 0) : seed, X = s & 1 ? SCR_W - 1 - x : x, Y = s & 2 ? SCR_H - 1 - y : y, i = X >> 3, u = X & 7, v = Y & 7;
+            const uint8_t *p = d + (Y >> 3) * DUST_W + i, *q = p + DUST_W;
+            k[n] = ((p[0] * (8 - u) + p[1] * u) * (8 - v) + (q[0] * (8 - u) + q[1] * u) * v) >> 6;
+            const int l = k[n] * k[n] >> 8;
+            if (k[n] < 6) continue;
+            sum[0] += c[n * 3] * (k[n] + l) >> 11; sum[1] += c[n * 3 + 1] * (k[n] + l) >> 11; sum[2] += (c[n * 3 + 2] * (k[n] + l) + (other ? 0 : 40 * l)) >> 11;
         }
+        sky[y * SCR_W + x] = sum[0] | sum[1] | sum[2] ? pack(sum[0], sum[1], sum[2], z) : 0;
     }
     uint32_t h = seed * 7919 + 77;
     for (int i = 0; i < 150; i++) {
@@ -111,11 +113,11 @@ void art_ball(int world, float x, float y, float r, float turn, float lx, float 
     if (!t) return;
     t->a = world; t->x = x; t->y = y; t->r = r; t->s = lx; t->t = ly; t->u = turn - floorf(turn); t->moves = moves;
 }
-void art_rock(int kind, float turn, float x, float y, float size, float light)
+void art_rock(int kind, float turn, float x, float y, float size, float light, uint32_t rgb)
 {
     thing_t *t = put(ROCK, x - size, y - size, x + size, y + size);
     if (!t) return;
-    t->a = kind * ROCK_TURNS + (int)((turn - floorf(turn)) * ROCK_TURNS) % ROCK_TURNS; t->x = x; t->y = y; t->r = size; t->s = light;
+    t->a = kind * ROCK_TURNS + (int)((turn - floorf(turn)) * ROCK_TURNS) % ROCK_TURNS; t->x = x; t->y = y; t->r = size; t->s = light; t->rgb = rgb;
 }
 void art_glow(float x, float y, float r, uint32_t rgb, float s)
 {
@@ -182,7 +184,23 @@ static void plate(v3_t a, v3_t b, v3_t c, v3_t d, float h, uint32_t rgb) // a wi
     quad(a, b, c, d, rgb, false); quad(A, B, C, D, rgb, false); quad(a, b, B, A, rgb, false); quad(b, c, C, B, rgb, false); quad(d, c, C, D, rgb, false);
 }
 #define LIT (1u << 24)
-void art_ship(int kind, float x, float y, float size, float roll, float pitch, float yaw, float flame)
+static void crate(float x, float y, float z, float e, uint32_t c)
+{
+    const float a = e * .9f, l = e * 1.1f;
+    const v3_t A = { x - e, y, z - l }, B = { x + e, y, z - l }, C = { x + e, y + 2 * a, z - l }, D = { x - e, y + 2 * a, z - l }, A2 = { x - e, y, z + l }, B2 = { x + e, y, z + l }, C2 = { x + e, y + 2 * a, z + l }, D2 = { x - e, y + 2 * a, z + l };
+    quad(A, B, C, D, c, false); quad(B, B2, C2, C, c, false); quad(A, A2, D2, D, c, false); quad(D, C, C2, D2, c, false); quad(A2, B2, C2, D2, c, false); quad(A, B, B2, A2, c, false);
+}
+static v3_t jet[6]; static int jets; static float jet_r[6];
+static void engine(float x, float y, float z, float r, float len, uint32_t shell, uint32_t band)
+{
+    const ring_t POD[] = { { z, r * .7f, r * .7f, y, 0x5b6472 }, { z + .2f * len, r, r, y, shell }, { z + .65f * len, r * 1.06f, r * 1.06f, y, band }, { z + .76f * len, r, r, y, shell }, { z + len, r * .4f, r * .4f, y, 0 } };
+    tube(POD, 5, x, 8, 0xffc890 | LIT);
+    if (jets < 6) { jet_r[jets] = r / .22f; jet[jets++] = (v3_t){ x, y, z }; }
+}
+static void gun(float x, float y, float z, int level) { for (int i = 0; i < level; i++) { const ring_t G[] = { { z - .25f, .05f, .05f, y, 0x6a7280 }, { z + .3f + .08f * level, .035f, .035f, y, 0xffd36a }, { z + .38f + .08f * level, .03f, .03f, y, 0 } }; tube(G, 3, x + (x > 0 ? .1f : -.1f) * i, 4, 0x6a7280); } }
+static void wing(float s, float x0, float y0, float z0, float z1, float x1, float y1, float z2, float z3, float h, uint32_t c) { plate((v3_t){ s * x0, y0, z0 }, (v3_t){ s * x1, y1, z2 }, (v3_t){ s * x1, y1, z3 }, (v3_t){ s * x0, y0, z1 }, h, c); }
+uint32_t art_look;
+void art_ship(int kind, int parts, float x, float y, float size, float roll, float pitch, float yaw, float flame)
 {
     if (!sky || ship.w) return;
     const float k = size / 2.9f;
@@ -195,32 +213,87 @@ void art_ship(int kind, float x, float y, float size, float roll, float pitch, f
     ship.w = w; ship.h = h; ship.x = (int)floorf(x - w / 2.f); ship.y = (int)floorf(y - h / 2.f);
     scale = k * 2; midx = (x - ship.x) * 2; midy = (y - ship.y) * 2;
     memset(depth, 0xFF, w * h * 8);
-    v3_t jet[3]; int jets = 0; uint32_t fire = 0xff9a50;
-    if (kind == TRADER) {
+    jets = 0; uint32_t fire = 0xff9a50;
+    const int hold = parts & 3, eng = parts >> 2 & 3, sh = parts >> 4 & 3, gu = parts >> 6 & 3; // each level shows
+    const float e = 1 + .13f * eng;
+    static const uint32_t BOX[2] = { 0xf2b53c, 0x3fb6a0 };
+    if (sh) { const uint32_t c = 0x5a78b0; const float q = .02f + .03f * sh; static const float AT[SHIPS][3] = { { .46f, .38f, .5f }, { .36f, .27f, .5f }, { .62f, .52f, .7f }, { .5f, .4f, .5f }, { .46f, .38f, .8f } }; if (kind < SHIPS) for (int i = 0; i < sh; i++) { const float z = AT[kind][2] - i * .42f; const ring_t C[] = { { z - .13f, AT[kind][0] + q, AT[kind][1] + q, 0, c }, { z + .05f, AT[kind][0] + q - .01f, AT[kind][1] + q - .01f, 0, 0 } }; tube(C, 2, 0, 8, c); } }
+    switch (kind) {
+    case SPARROW: {
         static const ring_t BODY[] = { { -1.35f, .3f, .24f, 0, 0x8d98a8 }, { -1.15f, .46f, .36f, 0, 0xe9edf2 }, { -.1f, .46f, .38f, 0, 0xff6a3c }, { .12f, .45f, .37f, 0, 0xe9edf2 }, { .75f, .36f, .28f, .02f, 0xe9edf2 }, { 1.4f, .16f, .12f, .08f, 0xff6a3c }, { 1.6f, .02f, .02f, .1f, 0 } };
         static const ring_t CAB[] = { { .05f, .02f, .02f, -.34f, 0x2d6f8c }, { .3f, .2f, .17f, -.27f, 0x59c4e6 }, { .7f, .16f, .13f, -.2f, 0x2d6f8c }, { 1.05f, .02f, .02f, -.1f, 0 } };
-        static const ring_t POD[] = { { -1.5f, .15f, .15f, .06f, 0x5b6472 }, { -1.3f, .22f, .22f, .06f, 0xc9d0da }, { -.5f, .24f, .24f, .06f, 0xff6a3c }, { -.36f, .22f, .22f, .06f, 0xc9d0da }, { .1f, .1f, .1f, .06f, 0 } };
         tube(BODY, 7, 0, 8, 0x59616e); tube(CAB, 4, 0, 6, 0x2d6f8c);
         for (int s = -1; s < 2; s += 2) {
-            tube(POD, 5, s * 1.02f, 8, 0xffc890 | LIT);
-            plate((v3_t){ s * .36f, 0, .35f }, (v3_t){ s * 1.02f, .04f, -.15f }, (v3_t){ s * 1.02f, .04f, -.95f }, (v3_t){ s * .36f, 0, -1 }, .1f, 0xb4bdca);
-            plate((v3_t){ s * 1.18f, .06f, -.55f }, (v3_t){ s * 1.45f, -.02f, -.95f }, (v3_t){ s * 1.45f, -.02f, -1.3f }, (v3_t){ s * 1.18f, .06f, -1.2f }, .06f, 0xff6a3c);
-            jet[jets++] = (v3_t){ s * 1.02f, .06f, -1.5f };
-            const float c = .5f; // crates under the wings, as many as the hold takes
-            for (int i = 0; i <= part(HOLD); i++) { const float z = -.85f + i * .33f, X = s * .68f, e = .14f, t = .1f, b = .36f; const uint32_t q = i & 1 ? 0x3fb6a0 : 0xf2b53c; const v3_t A = { X - e, t, z }, B = { X + e, t, z }, C = { X + e, b, z }, D = { X - e, b, z }; const v3_t A2 = { X - e, t, z + c * .56f }, B2 = { X + e, t, z + c * .56f }, C2 = { X + e, b, z + c * .56f }, D2 = { X - e, b, z + c * .56f }; quad(A, B, C, D, q, false); quad(B, B2, C2, C, q, false); quad(A, A2, D2, D, q, false); quad(D, C, C2, D2, q, false); quad(A2, B2, C2, D2, q, false); }
+            engine(s * 1.02f, .06f, -1.5f, .22f * e, 1.6f, 0xc9d0da, 0xff6a3c);
+            wing(s, .36f, 0, .35f, -1, 1.02f, .04f, -.15f, -.95f, .1f, 0xb4bdca); wing(s, 1.18f, .06f, -.55f, -1.2f, 1.45f, -.02f, -.95f, -1.3f, .06f, 0xff6a3c);
+            for (int i = 0; i <= hold; i++) crate(s * .68f, .1f, -.75f + i * .33f, .14f, BOX[i & 1]);
+            gun(s * .5f, .16f, .3f, gu);
         }
         plate((v3_t){ -.02f, -.34f, -.55f }, (v3_t){ -.02f, -.78f, -1.15f }, (v3_t){ -.02f, -.78f, -1.4f }, (v3_t){ -.02f, -.3f, -1.15f }, .04f, 0xff6a3c);
-    } else {
-        const bool cop = kind == COP;
-        const uint32_t a1 = cop ? 0xdfe8f5 : 0x4a4454, a2 = cop ? 0x2f6fe0 : 0xd42a3c, a3 = cop ? 0x8fb8ff : 0xffb020;
-        const ring_t BODY[] = { { -1.1f, .3f, .2f, 0, a2 }, { -.8f, .4f, .28f, 0, a1 }, { .4f, .28f, .22f, 0, a2 }, { .6f, .25f, .2f, 0, a1 }, { 1.8f, .02f, .03f, .05f, 0 } };
-        const ring_t CAB[] = { { -.3f, .03f, .03f, -.26f, a3 }, { 0, .15f, .14f, -.2f, a3 }, { .6f, .02f, .02f, -.14f, 0 } };
-        tube(BODY, 5, 0, 6, (cop ? 0x9fd0ff : 0xff8a60) | LIT); tube(CAB, 3, 0, 6, a3);
+        break; }
+    case DART: {
+        static const ring_t BODY[] = { { -1.2f, .2f, .16f, 0, 0x3a4048 }, { -1, .36f, .25f, 0, 0xffd23c }, { 0, .32f, .24f, 0, 0x23272e }, { .2f, .3f, .22f, 0, 0xffd23c }, { 1.2f, .12f, .1f, .05f, 0x23272e }, { 1.95f, .015f, .015f, .08f, 0 } };
+        static const ring_t CAB[] = { { -.2f, .02f, .02f, -.2f, 0x1a1e26 }, { .1f, .15f, .15f, -.17f, 0x7de0ff }, { .6f, .02f, .02f, -.12f, 0 } };
+        tube(BODY, 6, 0, 8, 0x3a4048); tube(CAB, 3, 0, 6, 0x1a1e26);
+        engine(0, -.02f, -1.5f, .25f * e, .9f, 0x8a929e, 0xffd23c);
         for (int s = -1; s < 2; s += 2) {
-            plate((v3_t){ s * .3f, 0, .2f }, (v3_t){ s * 1.4f, cop ? .05f : .3f, cop ? -.5f : .75f }, (v3_t){ s * 1.4f, cop ? .05f : .3f, -1 }, (v3_t){ s * .3f, 0, -.9f }, .08f, a1);
-            plate((v3_t){ s * 1.36f, cop ? -.3f : .1f, cop ? -.5f : .95f }, (v3_t){ s * 1.46f, cop ? -.3f : .1f, cop ? -.5f : .95f }, (v3_t){ s * 1.46f, cop ? .3f : .45f, -1.2f }, (v3_t){ s * 1.36f, cop ? .3f : .45f, -1.2f }, .1f, a2);
+            wing(s, .25f, .02f, .5f, -1, 1.25f, .2f, -1, -1.45f, .07f, 0xffd23c); wing(s, 1.2f, .2f, -.75f, -1.4f, 1.34f, -.3f, -1.15f, -1.55f, .05f, 0x23272e);
+            engine(s * .5f, .06f, -1.25f, .13f * e, .8f, 0x8a929e, 0x23272e);
+            for (int i = 0; i < hold; i++) crate(s * .46f, .12f, -.55f + i * .24f, .1f, BOX[i & 1]);
+            gun(s * .62f, .12f, -.1f, gu);
         }
-        jet[jets++] = (v3_t){ 0, 0, -1.1f }; fire = cop ? 0x70b0ff : 0xff5a40;
+        break; }
+    case MULE: {
+        static const ring_t BODY[] = { { -1.4f, .5f, .4f, 0, 0x4c7a5a }, { -1.25f, .62f, .5f, 0, 0x6fae7c }, { .1f, .62f, .52f, 0, 0xf0ead8 }, { .35f, .6f, .5f, 0, 0x6fae7c }, { .95f, .55f, .44f, 0, 0xf0ead8 }, { 1.35f, .32f, .26f, .06f, 0x4c7a5a }, { 1.45f, .2f, .15f, .08f, 0 } };
+        static const ring_t CAB[] = { { .7f, .1f, .05f, -.42f, 0x2d6f8c }, { .85f, .3f, .2f, -.38f, 0x8fe0f0 }, { 1.25f, .22f, .12f, -.22f, 0 } };
+        tube(BODY, 7, 0, 8, 0x3c5c46); tube(CAB, 3, 0, 6, 0x2d6f8c);
+        for (int s = -1; s < 2; s += 2) {
+            engine(s * .36f, -.46f, -1.55f, .2f * e, .9f, 0xb8c0b8, 0xf0ead8); engine(s * 1.28f, .1f, -1.35f, .2f * e, 1, 0xb8c0b8, 0x6fae7c);
+            wing(s, .5f, -.1f, .7f, -1.1f, 1.3f, -.04f, .1f, -1.1f, .1f, 0xa8b0a0);
+            for (int i = 0; i <= hold; i++) { crate(s * .9f, .03f, -.85f + i * .46f, .2f, BOX[i & 1]); }
+            gun(s * .5f, .3f, .7f, gu);
+        }
+        break; }
+    case WARDEN: {
+        static const ring_t BODY[] = { { -1.2f, .34f, .26f, 0, 0x4a5266 }, { -.95f, .5f, .38f, 0, 0x5f6b88 }, { .1f, .48f, .36f, 0, 0xe0484c }, { .3f, .44f, .34f, 0, 0x5f6b88 }, { 1, .26f, .2f, .04f, 0xb8c2d8 }, { 1.55f, .1f, .06f, .08f, 0 } };
+        static const ring_t CAB[] = { { -.35f, .04f, .03f, -.33f, 0xe0484c }, { -.05f, .18f, .16f, -.28f, 0xffb84a }, { .5f, .03f, .03f, -.2f, 0 } };
+        tube(BODY, 6, 0, 6, 0x383e50); tube(CAB, 3, 0, 6, 0xe0484c);
+        for (int s = -1; s < 2; s += 2) {
+            wing(s, .4f, .05f, .6f, -.9f, 1.2f, .3f, .9f, -.4f, .12f, 0x8490ac); wing(s, 1.1f, .3f, 1.25f, -.3f, 1.32f, .26f, 1, -.5f, .1f, 0xe0484c); wing(s, .35f, -.1f, -.3f, -1.15f, 1.05f, -.6f, -.9f, -1.4f, .07f, 0xe0484c);
+            engine(s * .58f, .05f, -1.45f, .24f * e, 1.1f, 0xa0a8b8, 0xe0484c);
+            for (int i = 0; i <= hold; i++) crate(s * .3f, .3f, -.7f + i * .34f, .13f, BOX[i & 1]);
+            gun(s * .84f, .24f, .9f, gu + 1);
+        }
+        break; }
+    case NOVA: {
+        static const ring_t BODY[] = { { -1.5f, .2f, .16f, 0, 0x6a5cc8 }, { -1.1f, .42f, .32f, 0, 0xf4f6ff }, { .2f, .44f, .34f, 0, 0x8a78ff }, { .36f, .42f, .33f, 0, 0xf4f6ff }, { 1.1f, .28f, .2f, .02f, 0xf4f6ff }, { 1.75f, .1f, .07f, .06f, 0x50e8e0 }, { 2, .01f, .01f, .07f, 0 } };
+        static const ring_t CAB[] = { { .1f, .03f, .02f, -.32f, 0x8a78ff }, { .5f, .2f, .15f, -.24f, 0x50e8e0 }, { 1.3f, .03f, .03f, -.1f, 0 } };
+        tube(BODY, 7, 0, 10, 0x6a5cc8); tube(CAB, 3, 0, 8, 0x8a78ff);
+        for (int s = -1; s < 2; s += 2) {
+            wing(s, .3f, .02f, .9f, -1, 1.15f, .14f, -.5f, -1.5f, .09f, 0xdfe4fb); wing(s, 1.1f, .14f, -.35f, -1.5f, 1.5f, -.22f, -1.25f, -1.75f, .06f, 0x8a78ff); wing(s, .2f, -.24f, -.4f, -1.2f, .7f, -.75f, -1.25f, -1.6f, .05f, 0x8a78ff);
+            engine(s * .74f, .1f, -1.5f, .21f * e, 1.2f, 0xe8ecff, 0x50e8e0); engine(s * .27f, .02f, -1.65f, .15f * e, .7f, 0xe8ecff, 0x8a78ff);
+            for (int i = 0; i <= hold; i++) crate(s * .4f, .26f, -.75f + i * .33f, .13f, BOX[i & 1]);
+            gun(s * .55f, .16f, .45f, gu + 1);
+        }
+        fire = 0x50b0ff;
+        break; }
+    default: { // pirates, each one different, and the patrol
+        const bool cop = kind == PATROL_SHIP;
+        const uint32_t L = cop ? 0x8421 : art_look;
+        static const uint32_t C1[] = { 0x4a4454, 0x5c4a3c, 0x3c4a48, 0x54383c }, C2[] = { 0xd42a3c, 0xff8a1c, 0xa03cd8, 0x8cc030 }, C3[] = { 0xffb020, 0x60e0d0, 0xff5090, 0xf0f0a0 };
+        const uint32_t a1 = cop ? 0xdfe8f5 : C1[L & 3], a2 = cop ? 0x2f6fe0 : C2[L >> 2 & 3], a3 = cop ? 0x8fb8ff : C3[L >> 4 & 3];
+        const float lng = cop ? 1.8f : 1.2f + (L >> 6 & 7) * .1f, fat = cop ? 1 : .8f + (L >> 9 & 7) * .09f, up = cop ? .05f : (int)(L >> 12 & 7) * .12f - .4f, fwd = cop ? -.5f : (int)(L >> 15 & 7) * .2f - .7f, fin = cop ? .3f : .12f + (L >> 18 & 3) * .12f;
+        const ring_t BODY[] = { { -1.1f, .3f * fat, .2f * fat, 0, a2 }, { -.8f, .4f * fat, .28f * fat, 0, a1 }, { .4f, .28f * fat, .22f * fat, 0, a2 }, { .6f, .25f * fat, .2f * fat, 0, a1 }, { lng, .03f, .03f, .05f, 0 } };
+        const ring_t CAB[] = { { -.3f, .03f, .03f, -.26f * fat, a3 }, { 0, .15f, .14f, -.2f * fat, a3 }, { .6f, .02f, .02f, -.14f * fat, 0 } };
+        tube(BODY, 5, 0, L >> 20 & 1 ? 8 : 6, (cop ? 0x9fd0ff : 0xff8a60) | LIT); tube(CAB, 3, 0, 6, a3);
+        fire = cop ? 0x70b0ff : 0xff5a40;
+        for (int s = -1; s < 2; s += 2) {
+            wing(s, .3f, 0, .2f, -.9f, 1.4f, up, fwd, -1, .08f, a1);
+            plate((v3_t){ s * 1.36f, up - fin, fwd }, (v3_t){ s * 1.46f, up - fin, fwd }, (v3_t){ s * 1.46f, up + fin, -1.2f }, (v3_t){ s * 1.36f, up + fin, -1.2f }, .1f, a2);
+            if (L >> 21 & 1) wing(s, .3f, -.05f, -.2f, -.9f, .9f, -up - .3f, -.6f, -1.2f, .06f, a2);
+            if (L >> 22 & 1) engine(s * .6f, up * .4f, -1.2f, .15f, .8f, a1, a2);
+        }
+        if (jets < 6) { jet_r[jets] = 1; jet[jets++] = (v3_t){ 0, 0, -1.1f }; } }
     }
     for (int i = 0; i < jets; i++) jet[i] = flat(jet[i]);
     // to its own size
@@ -236,11 +309,11 @@ void art_ship(int kind, float x, float y, float size, float roll, float pitch, f
             o[0] = p & 255; o[1] = p >> 8; o[2] = n;
         }
     }
-    thing_t *t = put(SHIP, ship.x, ship.y, ship.x + w, ship.y + h);
+    thing_t *t = put(VESSEL, ship.x, ship.y, ship.x + w, ship.y + h);
     if (t) t->s = 0;
     for (int i = 0; i < jets && flame > 0; i++) {
         const float X = ship.x + jet[i].x / 2, Y = ship.y + jet[i].y / 2;
-        art_glow(X, Y, size * .17f * (.8f + flame * .4f), 0xffe8c8, .9f * flame); art_glow(X, Y, size * .42f * (.8f + flame * .4f), fire, .75f * flame);
+        art_glow(X, Y, size * .17f * jet_r[i] * (.8f + flame * .4f), 0xffe8c8, .9f * flame); art_glow(X, Y, size * .42f * jet_r[i] * (.8f + flame * .4f), fire, .75f * flame);
     }
 }
 
@@ -310,7 +383,7 @@ static APP_HOT void draw_rock(const thing_t *t, uint16_t *px, int stride, rect_t
 {
     const uint8_t *img = art + AT_ROCKS + t->a * ROCK_W * ROCK_W;
     const float k = ROCK_W / (t->r * 2);
-    const int step = (int)(k * 4096), light = (int)(t->s * 256), smooth = k < 1;
+    const int step = (int)(k * 4096), light = (int)(t->s * 256), R = R_(t->rgb), G = G_(t->rgb), B2 = B_(t->rgb), smooth = k < 1;
     for (int y = c.y0; y < c.y1; y++) {
         const int v = (int)((y + .5f - t->y + t->r) * k * 4096) - (smooth ? 2048 : 0);
         if (v < 0 || v >> 12 >= ROCK_W - 1) continue;
@@ -327,7 +400,7 @@ static APP_HOT void draw_rock(const thing_t *t, uint16_t *px, int stride, rect_t
             a = a >= 1750 ? 256 : a >> 3;
             const int q = BAY[(y & 3) << 2 | (x & 3)];
             const uint16_t b = o[x]; const int g = 256 - a;
-            o[x] = pack((l * 236 / 256 * a + (b >> 11 << 3) * g) >> 8, (l * 214 / 256 * a + (b >> 5 & 63) * 4 * g) >> 8, (l * 200 / 256 * a + (b & 31) * 8 * g) >> 8, q);
+            o[x] = pack((l * R / 256 * a + (b >> 11 << 3) * g) >> 8, (l * G / 256 * a + (b >> 5 & 63) * 4 * g) >> 8, (l * B2 / 256 * a + (b & 31) * 8 * g) >> 8, q);
         }
     }
 }
@@ -389,7 +462,7 @@ void art_draw(uint16_t *px, int stride, rect_t c)
         case ROCK: draw_rock(t, px, stride, r); break;
         case GLOW: draw_glow(t, px, stride, r); break;
         case LINE: draw_line(t, px, stride, r); break;
-        case SHIP: draw_ship(px, stride, r); break;
+        case VESSEL: draw_ship(px, stride, r); break;
         }
     }
 }

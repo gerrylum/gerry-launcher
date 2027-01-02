@@ -2,7 +2,9 @@
 #include "../game.h"
 #include <stdio.h>
 #include <stdlib.h>
+// skill 3: like 2, and changes to a larger ship
 // skill 0: buys anything that goes for more at a random world. 1: picks the best single trip from what is usual there. 2: also fills the hold and buys parts
+static int ships;
 static int play(int seed, int skill, int *paid_on)
 {
     game_new(seed); S.best = 0; srand(seed * 31 + skill);
@@ -12,7 +14,8 @@ static int play(int seed, int skill, int *paid_on)
         for (int g = 0; g < GOODS; g++) if (S.cargo[g]) { if (!keep[g]) trade(g, -S.cargo[g]); }
         if (S.hull < 60) repair();
         if (pay_loan()) { *paid_on = S.day; break; }
-        if (skill == 2) { static const int P[] = { HOLD, ENGINE, HOLD, SHIELD }; for (int i = 0; i < 4; i++) { const int l = part(P[i]) + 1; if (l < 3 && S.credits > (int)PART[P[i]].cost[l] * 2 && S.day < 45) buy_part(P[i]); } }
+        if (skill >= 2) { static const int P[] = { HOLD, ENGINE, HOLD, SHIELD }; for (int i = 0; i < 4; i++) { const int l = part(P[i]) + 1; if (l < 3 && S.credits > part_cost(P[i]) * 2 && S.day < 45) buy_part(P[i]); } }
+        if (skill == 3 && S.day < 35 && S.ship == SPARROW && S.credits > ship_price(MULE) + 3000 && buy_ship(MULE)) ships++;
         int to = rand() % WORLDS, good = -1; float best = 0;
         for (int w = 0; w < WORLDS; w++) {
             if (w == S.world || (!skill && w != to)) continue;
@@ -27,7 +30,7 @@ static int play(int seed, int skill, int *paid_on)
         }
         if (to == S.world) to = (to + 1) % WORLDS;
         if (good >= 0) trade(good, most_to_buy(good));
-        if (skill == 2) for (int g = GOODS - 1; g >= 0; g--) if (WORLD[to].makes[g] < 0 && WORLD[S.world].makes[g] >= 0 && price(S.world, g) < usual(g) * 1.1f) trade(g, most_to_buy(g));
+        if (skill >= 2) for (int g = GOODS - 1; g >= 0; g--) if (WORLD[to].makes[g] < 0 && WORLD[S.world].makes[g] >= 0 && price(S.world, g) < usual(g) * 1.1f) trade(g, most_to_buy(g));
         const int who = meets(to);
         travel(to);
         if (who != CALM) { int t = tribute(who); S.credits -= t < S.credits ? t : S.credits; }
@@ -49,10 +52,11 @@ static int churn(void) // trades back and forth on one world. It must never pay
 int main(void)
 {
     printf("most won by trading in one place: %d\n", churn());
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 4; k++) {
         int won = 0, days = 0, low = 1 << 30, high = -low; long sum = 0;
         for (int s = 0; s < 256; s++) { int d, w = play(s, k, &d); if (d) won++, days += d; sum += w; if (w < low) low = w; if (w > high) high = w; }
         printf("skill %d: %d%% paid, on day %d on average. Worth at the end %ld (%d to %d)\n", k, won * 100 / 256, won ? days / won : 0, sum / 256, low, high);
     }
+    printf("larger ships bought: %d\n", ships);
     return 0;
 }

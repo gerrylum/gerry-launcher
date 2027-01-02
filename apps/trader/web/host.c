@@ -74,5 +74,9 @@ void OUT(open_app)(void) { ui_open(APPS); }
 void OUT(tilt)(float x, float y) { env.tilt[0] = x; env.tilt[1] = y; }
 #include "game.h"
 void *OUT(state)(void) { return &S; } // the game's own state, for tests
+#ifdef TESTS
+void test_page(int p, int a);
+void OUT(test)(int p, int a) { test_page(p, a); }
+#endif
 static int16_t pcm[2048];
 void *OUT(sound)(int n, float volume) { memset(pcm, 0, sizeof pcm); sound_mix(pcm, n, volume); return pcm; }
